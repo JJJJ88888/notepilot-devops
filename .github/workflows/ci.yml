@@ -20,8 +20,15 @@ jobs:
 
       - name: Check Python syntax and JSON validity
         run: |
-          python -m py_compile $(git ls-files '*.py')
+          PY_FILES=$(git ls-files '*.py')
+          if [ -n "$PY_FILES" ]; then
+            python -m py_compile $PY_FILES
+          else
+            echo "No Python files found, skipping py_compile."
+          fi
           if [ -f "flags.json" ]; then
             python -m json.tool flags.json > /dev/null
+          else
+            echo "No flags.json found, skipping JSON check."
           fi
           echo "Basic CI checks passed."
