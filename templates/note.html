@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NotePilot — AI 學習筆記與考點助手</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-50 text-slate-800 min-h-screen">
+
+  <!-- 頂部導覽列 -->
+  <header class="bg-white border-b border-slate-200 sticky top-0 z-10">
+    <div class="max-w-5xl mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
+      <div class="flex items-center gap-3">
+        <div class="w-9 h-9 rounded-lg bg-indigo-600 text-white flex items-center justify-center font-bold text-lg shadow-sm">
+          N
+        </div>
+        <div>
+          <h1 class="text-lg font-bold text-slate-900 leading-tight">NotePilot</h1>
+          <p class="text-xs text-slate-500">AI-Powered Study Notes &amp; Review Assistant</p>
+        </div>
+      </div>
+
+      <!-- 身分與角色切換器 (對應後端 X-User-Id & X-User-Role) -->
+      <div class="flex flex-wrap items-center gap-2 text-xs">
+        <span class="text-slate-500 font-medium">切換測試身分：</span>
+        <a href="/?user_id=student-01&role=student"
+           class="px-2.5 py-1.5 rounded-full font-semibold transition {{ 'bg-indigo-600 text-white shadow-sm' if user_id == 'student-01' else 'bg-slate-100 text-slate-700 hover:bg-slate-200' }}">
+          Student (student-01)
+        </a>
+        <a href="/?user_id=admin-01&role=admin"
+           class="px-2.5 py-1.5 rounded-full font-semibold transition {{ 'bg-indigo-600 text-white shadow-sm' if user_id == 'admin-01' else 'bg-slate-100 text-slate-700 hover:bg-slate-200' }}">
+          Admin (admin-01)
+        </a>
+        <a href="/?user_id=guest-01&role=guest"
+           class="px-2.5 py-1.5 rounded-full font-semibold transition {{ 'bg-amber-500 text-white shadow-sm' if role == 'guest' else 'bg-slate-100 text-slate-700 hover:bg-slate-200' }}">
+          Guest (權限不足 403)
+        </a>
+        <a href="/?user_id=anonymous&role=none"
+           class="px-2.5 py-1.5 rounded-full font-semibold transition {{ 'bg-rose-600 text-white shadow-sm' if user_id == 'anonymous' else 'bg-slate-100 text-slate-700 hover:bg-slate-200' }}">
+          未登入 (401)
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main class="max-w-5xl mx-auto px-4 sm:px-6 py-6 space-y-6">
+
+    <!-- 當前登入狀態提示條 -->
+    <div class="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4 shadow-sm">
+      <div class="flex items-center gap-3">
+        <span class="inline-flex items-center px-2.5 py-1 rounded-md text-xs font-semibold
+          {{ 'bg-emerald-50 text-emerald-700 border border-emerald-200' if role in ['student', 'admin'] else 'bg-rose-50 text-rose-700 border border-rose-200' }}">
+          角色：{{ role if user_id != 'anonymous' else 'Guest / 未登入' }}
+        </span>
+        <span class="text-sm text-slate-600">
+          目前使用者 ID：<strong class="text-slate-900">{{ '（無 User ID）' if user_id == 'anonymous' else user_id }}</strong>
+        </span>
+      </div>
+
+      <!-- 開關控制台 -->
+      <div class="flex flex-wrap items-center gap-2">
+        <span class="text-xs font-semibold text-slate-500 mr-1">Feature Toggles：</span>
+        <form action="/toggle/ai_structured_summary_v2?user_id={{ user_id }}&role={{ role }}" method="post">
+          <button type="submit"
+            class="px-3 py-1.5 rounded-lg text-xs font-bold border transition cursor-pointer
+            {{ 'bg-emerald-50 text-emerald-700 border-emerald-300 hover:bg-emerald-100' if summary_v2_on else 'bg-rose-50 text-rose-700 border-rose-300 hover:bg-rose-100' }}">
+            summary_v2：{{ 'ON' if summary_v2_on else 'OFF' }}
+          </button>
+        </form>
+        <form action="/toggle/ai_quiz_generator?user_id={{ user_id }}&role={{ role }}" method="post">
+          <button type="submit"
+            class="px-3 py-1.5 rounded-lg text-xs font-bold border transition cursor-pointer
+            {{ 'bg-emerald-50 text-emerald-700 border-emerald-300 hover:bg-emerald-100' if quiz_on else 'bg-rose-50 text-rose-700 border-rose-300 hover:bg-rose-100' }}">
+            quiz_generator：{{ 'ON' if quiz_on else 'OFF' }}
+          </button>
+        </form>
+      </div>
+    </div>
+
+    <!-- 雙欄主內容區 -->
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+
+      <!-- 左欄：課堂筆記輸入區 -->
+      <section class="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-5 shadow-sm flex flex-col">
+        <div class="flex items-center justify-between mb-3">
+          <h2 class="text-base font-bold text-slate-900">課堂原始筆記</h2>
+          <span class="text-xs text-slate-400">Draft Input</span>
+        </div>
+        <textarea id="raw-note-input" rows="10"
+          class="w-full rounded-lg border border-slate-300 bg-slate-50 p-3 text-sm text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:bg-white transition"
+          placeholder="貼上或輸入你的課堂筆記...">Week 10–11 重點筆記：
+1. 假設驅動開發（HDD）：在開發新功能前先定義成功指標（Success Metric）與護欄指標（Guardrail Metric）。
+2. Feature Toggle：可動態控制功能 ON/OFF 與灰度發布比例（rollout），發生異常時可作為 Kill Switch 立即關閉。
+3. DevSecOps 安全原則：前端隱藏按鈕僅為 UI 體驗，絕非權限控管；後端 API 必須強制驗證使用者身分（401）與角色/開關狀態（403）。</textarea>
+        <div class="mt-3 flex items-center justify-between">
+          <span id="note-save-msg" class="text-xs text-emerald-600 font-medium hidden">✓ 已套用至右側預覽</span>
+          <button type="button" onclick="applyNotePreview()"
+            class="ml-auto px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-900 text-white text-xs font-semibold transition cursor-pointer">
+            更新筆記預覽
+          </button>
+        </div>
+      </section>
+
+      <!-- 右欄：AI 結構化摘要 + 課後小測驗 -->
+      <div class="lg:col-span-7 space-y-6">
+
+        <!-- 功能 2：進階結構化摘要 -->
+        <section class="bg-white border border-slate-200 rounded-xl p-5 shadow-sm">
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
+            <div class="flex items-center gap-2">
+              <h2 class="text-base font-bold text-slate-900">1. AI 筆記摘要</h2>
+              {% if summary_v2_on %}
+                <span class="px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800">
+                  ai_structured_summary_v2: ON
+                </span>
+              {% else %}
+                <span class="px-2.5 py-0.5 rounded-full text-xs font-bold bg-rose-100 text-rose-800">
+                  ai_structured_summary_v2: OFF
+                </span>
+              {% endif %}
+            </div>
+            <button type="button" onclick="fetchSummaryApi()"
+              class="text-xs font-semibold text-indigo-600 hover:text-indigo-800 underline cursor-pointer">
+              驗證後端 API 權限
+            </button>
+          </div>
+
+          <div id="summary-api-alert" class="hidden mb-3"></div>
+
+          {% if summary_v2_on %}
+            <p class="text-xs font-semibold text-indigo-600 mb-2">變體 B（ON）：核心概念 + 考點對比表</p>
+            <div class="overflow-x-auto border border-slate-200 rounded-lg">
+              <table class="w-full text-sm text-left">
+                <thead class="bg-slate-100 text-slate-700 text-xs uppercase">
+                  <tr>
+                    <th class="px-4 py-2.5 border-b border-slate-200 w-1/3">核心概念</th>
+                    <th class="px-4 py-2.5 border-b border-slate-200">考點與實驗重點</th>
+                  </tr>
+                </thead>
+                <tbody id="summary-table-body" class="divide-y divide-slate-200 text-slate-700">
+                  <tr>
+                    <td class="px-4 py-2.5 font-semibold text-slate-900">Feature Toggle</td>
+                    <td class="px-4 py-2.5">控制功能 ON / OFF 與 rollout 比例，必要時可作 Kill Switch。</td>
+                  </tr>
+                  <tr>
+                    <td class="px-4 py-2.5 font-semibold text-slate-900">Server-side Check</td>
+                    <td class="px-4 py-2.5">前端隱藏不等於安全控管，後端 API 仍須驗證身分與狀態/權限。</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          {% else %}
+            <p class="text-xs font-semibold text-slate-500 mb-2">變體 A（OFF）：一般文字摘要</p>
+            <p id="plain-summary-text" class="text-sm text-slate-700 bg-slate-50 p-3.5 rounded-lg border border-slate-200 leading-relaxed">
+              本節介紹假設驅動開發（HDD）與 Feature Toggles：透過明確的成功指標與護欄指標驗證功能改動，並確保後端 API 同步受控。
+            </p>
+          {% endif %}
+        </section>
+
+        <!-- 功能 1：一鍵生成 3 題小測驗 -->
+        <section class="bg-white border border-slate-200 rounded-xl p-5 shadow-sm">
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
+            <div class="flex items-center gap-2">
+              <h2 class="text-base font-bold text-slate-900">2. 課後小測驗</h2>
+              {% if quiz_on %}
+                <span class="px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800">
+                  ai_quiz_generator: ON
+                </span>
+              {% else %}
+                <span class="px-2.5 py-0.5 rounded-full text-xs font-bold bg-rose-100 text-rose-800">
+                  ai_quiz_generator: OFF
+                </span>
+              {% endif %}
+            </div>
+          </div>
+
+          {% if quiz_on %}
+            <p class="text-xs font-semibold text-indigo-600 mb-3">變體 B（ON）：顯示「一鍵生成 3 題小測驗」按鈕</p>
+            <button id="quiz-btn" onclick="callQuizApi()"
+              class="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold shadow-sm transition cursor-pointer">
+              <span>✨ 一鍵生成 3 題小測驗</span>
+            </button>
+          {% else %}
+            <p class="text-xs font-semibold text-slate-500 mb-3">變體 A（OFF）：隱藏小測驗按鈕</p>
+            <div class="bg-slate-50 border border-dashed border-slate-300 rounded-lg p-4 text-center">
+              <p class="text-sm text-slate-500">目前未啟用一鍵小測驗功能。</p>
+              <button onclick="callQuizApi()"
+                class="mt-2 text-xs text-rose-600 hover:text-rose-800 underline cursor-pointer">
+                QA 測試：嘗試直接呼叫後端 API（預期回傳 403 阻擋）
+              </button>
+            </div>
+          {% endif %}
+
+          <div id="quiz-list" class="mt-4"></div>
+        </section>
+
+      </div>
+    </div>
+  </main>
+
+  <script>
+    const currentUserId = "{{ '' if user_id == 'anonymous' else user_id }}";
+    const currentUserRole = "{{ '' if role == 'none' else role }}";
+
+    function buildAuthHeaders() {
+      const headers = {};
+      if (currentUserId) headers["X-User-Id"] = currentUserId;
+      if (currentUserRole) headers["X-User-Role"] = currentUserRole;
+      return headers;
+    }
+
+    function renderErrorAlert(statusCode, detail) {
+      const isUnauthorized = statusCode === 401;
+      const boxClass = isUnauthorized
+        ? "bg-amber-50 border-amber-300 text-amber-900"
+        : "bg-rose-50 border-rose-300 text-rose-900";
+      const title = isUnauthorized ? "未登入驗證失敗 (HTTP 401)" : "權限或開關阻擋 (HTTP 403)";
+      return `
+        <div class="border rounded-lg p-3.5 text-sm ${boxClass}">
+          <p class="font-bold">${title}</p>
+          <p class="text-xs mt-1 opacity-90">${detail}</p>
+        </div>
+      `;
+    }
+
+    function applyNotePreview() {
+      const text = document.getElementById("raw-note-input").value.trim();
+      const plainEl = document.getElementById("plain-summary-text");
+      if (plainEl && text) {
+        plainEl.textContent = text;
+      }
+      const msg = document.getElementById("note-save-msg");
+      msg.classList.remove("hidden");
+      setTimeout(() => msg.classList.add("hidden"), 2000);
+    }
+
+    async function fetchSummaryApi() {
+      const alertBox = document.getElementById("summary-api-alert");
+      alertBox.classList.remove("hidden");
+      const res = await fetch("/api/notes/summary-v2", {
+        method: "GET",
+        headers: buildAuthHeaders(),
+      });
+      const data = await res.json();
+
+      if (!res.ok) {
+        alertBox.innerHTML = renderErrorAlert(res.status, data.detail || "存取遭拒");
+        return;
+      }
+
+      alertBox.innerHTML = `
+        <div class="bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-lg p-2.5 text-xs font-medium">
+          ✓ API 驗證成功 (HTTP 200)：已確認使用者 ${data.user_id} 具備權限且功能開關為 ON。
+        </div>
+      `;
+      const tbody = document.getElementById("summary-table-body");
+      if (tbody && Array.isArray(data.rows)) {
+        tbody.innerHTML = data.rows.map(r => `
+          <tr>
+            <td class="px-4 py-2.5 font-semibold text-slate-900">${r.concept}</td>
+            <td class="px-4 py-2.5">${r.point}</td>
+          </tr>
+        `).join("");
+      }
+    }
+
+    async function callQuizApi() {
+      const container = document.getElementById("quiz-list");
+      container.innerHTML = `<p class="text-xs text-slate-500">正在向伺服器驗證權限並生成測驗...</p>`;
+
+      const res = await fetch("/api/notes/quiz", {
+        method: "POST",
+        headers: buildAuthHeaders(),
+      });
+      const data = await res.json();
+
+      if (!res.ok) {
+        container.innerHTML = renderErrorAlert(res.status, data.detail || "功能未啟用或權限不足");
+        return;
+      }
+
+      const items = (data.questions || [])
+        .map(q => `<li class="bg-white border border-slate-200 rounded-lg p-3 text-sm text-slate-800 shadow-xs">${q}</li>`)
+        .join("");
+
+      container.innerHTML = `
+        <div class="bg-indigo-50/60 border border-indigo-200 rounded-xl p-4">
+          <p class="text-xs font-bold text-indigo-800 mb-2.5">已為 ${data.user_id} 生成以下 3 題隨堂測驗：</p>
+          <ul class="space-y-2">${items}</ul>
+        </div>
+      `;
+    }
+  </script>
+</body>
+</html>
