@@ -8,8 +8,8 @@ client = TestClient(app_guard.app)
 def setup_temp_flags(tmp_path, monkeypatch, quiz_on: bool, summary_on: bool):
     temp_flags = tmp_path / "flags.json"
     data = {
-        "ai_quiz_generator": {"is_on": quiz_on},
-        "ai_structured_summary_v2": {"is_on": summary_on},
+        "ai_quiz_generator": {"enabled": quiz_on, "rollout": 100},
+        "ai_structured_summary_v2": {"enabled": summary_on, "rollout": 100},
     }
     temp_flags.write_text(json.dumps(data, indent=2), encoding="utf-8")
     monkeypatch.setattr(app_guard, "FLAGS_PATH", temp_flags)
