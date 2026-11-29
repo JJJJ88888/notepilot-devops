@@ -1,0 +1,34 @@
+name: NotePilot Basic CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Check Python syntax and JSON validity
+        run: |
+          PY_FILES=$(git ls-files '*.py')
+          if [ -n "$PY_FILES" ]; then
+            python -m py_compile $PY_FILES
+          else
+            echo "No Python files found, skipping py_compile."
+          fi
+          if [ -f "flags.json" ]; then
+            python -m json.tool flags.json > /dev/null
+          else
+            echo "No flags.json found, skipping JSON check."
+          fi
+          echo "Basic CI checks passed."
