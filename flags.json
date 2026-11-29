@@ -1,0 +1,10 @@
+{
+  "ai_quiz_generator": {
+    "enabled": true,
+    "rollout": 100
+  },
+  "ai_structured_summary_v2": {
+    "enabled": true,
+    "rollout": 100
+  }
+}
