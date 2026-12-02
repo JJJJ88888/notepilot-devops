@@ -3,70 +3,95 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>NotePilot — AI 學習筆記與考點助手</title>
+  <title>NotePilot — AI 學習筆記、收藏資料夾與題庫系統</title>
   <script src="https://cdn.tailwindcss.com"></script>
 </head>
 <body class="bg-gradient-to-b from-slate-50 to-slate-100 text-slate-800 min-h-screen flex flex-col">
 
+  <!-- Toast 通知容器 -->
+  <div id="toast-container" class="fixed top-4 right-4 z-50 space-y-2 max-w-xs w-full pointer-events-none"></div>
+
+  <!-- 反白文字詢問 AI 浮動按鈕 -->
+  <button id="highlight-ask-btn" type="button" onclick="openHighlightModal()"
+    class="hidden fixed z-40 px-3.5 py-1.5 rounded-full bg-gradient-to-r from-indigo-600 to-violet-600 text-white text-xs font-bold shadow-lg border border-white/30 hover:scale-105 transition cursor-pointer">
+    ✨ 詢問內建 AI
+  </button>
+
+  <!-- 反白文字問 AI 互動彈窗 -->
+  <div id="highlight-modal" class="hidden fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl border border-slate-200 shadow-xl max-w-lg w-full p-5 space-y-4">
+      <div class="flex items-center justify-between">
+        <h3 class="text-base font-bold text-slate-900">✨ NotePilot 內建 AI 助教</h3>
+        <button type="button" onclick="closeHighlightModal()" class="text-slate-400 hover:text-slate-700 text-sm font-bold cursor-pointer">✕</button>
+      </div>
+      <div class="bg-indigo-50/70 border border-indigo-100 rounded-xl p-3">
+        <p class="text-[11px] font-bold text-indigo-700 mb-1">你反白的重點內容：</p>
+        <p id="modal-selected-text" class="text-xs text-slate-700 leading-relaxed max-h-24 overflow-y-auto"></p>
+      </div>
+      <div>
+        <label class="block text-xs font-semibold text-slate-600 mb-1">想問 AI 什麼？（可留白直接解析重點）</label>
+        <input id="modal-user-question" type="text"
+          class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+          placeholder="例如：這句話的考點是什麼？請舉例說明" />
+      </div>
+      <div id="modal-ai-answer" class="hidden rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs text-slate-700 leading-relaxed whitespace-pre-line"></div>
+      <div class="flex justify-end gap-2">
+        <button type="button" onclick="closeHighlightModal()" class="px-3.5 py-2 rounded-xl border border-slate-300 text-xs font-semibold text-slate-600 hover:bg-slate-100 cursor-pointer">關閉</button>
+        <button id="modal-ask-submit" type="button" onclick="submitHighlightAsk()"
+          class="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold flex items-center gap-2 cursor-pointer">
+          <span>送出詢問</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
   <!-- 頂部導覽列 -->
-  <header class="bg-white/95 backdrop-blur border-b border-slate-200 sticky top-0 z-10 shadow-2xs">
-    <div class="max-w-5xl mx-auto px-4 sm:px-6 py-3.5 flex flex-wrap items-center justify-between gap-3">
+  <header class="bg-white/95 backdrop-blur border-b border-slate-200 sticky top-0 z-20">
+    <div class="max-w-6xl mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
       <div class="flex items-center gap-3">
         <div class="w-10 h-10 rounded-xl bg-gradient-to-br from-indigo-600 to-violet-600 text-white flex items-center justify-center font-bold text-lg shadow-sm">
           N
         </div>
         <div>
           <div class="flex items-center gap-2">
-            <h1 class="text-lg font-bold text-slate-900 leading-tight">NotePilot</h1>
-            <span class="px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 text-[11px] font-semibold border border-indigo-100">
-              Beta
-            </span>
+            <h1 class="text-lg font-bold text-slate-900">NotePilot</h1>
+            <span class="px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 text-[11px] font-semibold border border-indigo-100">W3 Full App</span>
           </div>
-          <p class="text-xs text-slate-500">AI-Powered Study Notes &amp; Review Assistant</p>
+          <p class="text-xs text-slate-500">多格式筆記整理 · 收藏資料夾 · 題庫刷題 · Telemetry</p>
         </div>
       </div>
 
-      <!-- 身分與角色切換器 (對應後端 X-User-Id & X-User-Role) -->
-      <div class="flex flex-wrap items-center gap-1.5 text-xs bg-slate-100/80 p-1.5 rounded-full border border-slate-200">
-        <span class="text-slate-500 font-medium pl-2 pr-1">身分切換：</span>
+      <!-- 身分與角色切換器 -->
+      <div class="flex flex-wrap items-center gap-1.5 text-xs bg-slate-100 p-1.5 rounded-full border border-slate-200">
+        <span class="text-slate-500 font-medium pl-2 pr-1">身分：</span>
         <a href="/?user_id=student-01&role=student"
-           class="px-3 py-1 rounded-full font-semibold transition {{ 'bg-indigo-600 text-white shadow-sm' if user_id == 'student-01' else 'text-slate-600 hover:bg-white hover:text-slate-900' }}">
-          Student
-        </a>
+           class="px-3 py-1 rounded-full font-semibold transition {{ 'bg-indigo-600 text-white shadow-sm' if user_id == 'student-01' else 'text-slate-600 hover:bg-white' }}">Student</a>
         <a href="/?user_id=admin-01&role=admin"
-           class="px-3 py-1 rounded-full font-semibold transition {{ 'bg-indigo-600 text-white shadow-sm' if user_id == 'admin-01' else 'text-slate-600 hover:bg-white hover:text-slate-900' }}">
-          Admin
-        </a>
+           class="px-3 py-1 rounded-full font-semibold transition {{ 'bg-indigo-600 text-white shadow-sm' if user_id == 'admin-01' else 'text-slate-600 hover:bg-white' }}">Admin</a>
         <a href="/?user_id=guest-01&role=guest"
-           class="px-3 py-1 rounded-full font-semibold transition {{ 'bg-amber-500 text-white shadow-sm' if role == 'guest' else 'text-slate-600 hover:bg-white hover:text-slate-900' }}">
-          Guest (403)
-        </a>
+           class="px-3 py-1 rounded-full font-semibold transition {{ 'bg-amber-500 text-white shadow-sm' if role == 'guest' else 'text-slate-600 hover:bg-white' }}">Guest (403)</a>
         <a href="/?user_id=anonymous&role=none"
-           class="px-3 py-1 rounded-full font-semibold transition {{ 'bg-rose-600 text-white shadow-sm' if user_id == 'anonymous' else 'text-slate-600 hover:bg-white hover:text-slate-900' }}">
-          未登入 (401)
-        </a>
+           class="px-3 py-1 rounded-full font-semibold transition {{ 'bg-rose-600 text-white shadow-sm' if user_id == 'anonymous' else 'text-slate-600 hover:bg-white' }}">未登入 (401)</a>
       </div>
     </div>
   </header>
 
-  <main class="max-w-5xl w-full mx-auto px-4 sm:px-6 py-6 space-y-6 flex-1">
+  <main class="max-w-6xl w-full mx-auto px-4 sm:px-6 py-5 space-y-5 flex-1">
 
-    <!-- 當前登入狀態 & 開關控制台 -->
-    <div class="bg-white border border-slate-200 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-4 shadow-sm">
-      <div class="flex items-center gap-3">
+    <!-- 狀態列與 Feature Toggle 控制台 -->
+    <div class="bg-white border border-slate-200 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-4 shadow-xs">
+      <div class="flex flex-wrap items-center gap-2.5">
         <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold
           {{ 'bg-emerald-50 text-emerald-700 border border-emerald-200' if role in ['student', 'admin'] else 'bg-rose-50 text-rose-700 border border-rose-200' }}">
           <span class="w-1.5 h-1.5 rounded-full {{ 'bg-emerald-500' if role in ['student', 'admin'] else 'bg-rose-500' }}"></span>
           角色：{{ role if user_id != 'anonymous' else '未登入' }}
         </span>
-        <span class="text-sm text-slate-600">
-          目前使用者：<strong class="text-slate-900">{{ '（無 User ID）' if user_id == 'anonymous' else user_id }}</strong>
-        </span>
+        <span class="text-xs text-slate-600">使用者：<strong class="text-slate-900">{{ '（無 ID）' if user_id == 'anonymous' else user_id }}</strong></span>
+        <span class="hidden sm:inline text-xs text-indigo-600 bg-indigo-50 px-2.5 py-1 rounded-full">💡 提示：用滑鼠反白筆記或摘要文字即可詢問 AI</span>
       </div>
 
-      <!-- 開關控制台 -->
       <div class="flex flex-wrap items-center gap-2">
-        <span class="text-xs font-semibold text-slate-500 mr-1">Feature Toggles：</span>
+        <span class="text-xs font-semibold text-slate-500">Feature Toggles：</span>
         <form action="/toggle/ai_structured_summary_v2?user_id={{ user_id }}&role={{ role }}" method="post">
           <button type="submit"
             class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border transition cursor-pointer
@@ -86,255 +111,749 @@
       </div>
     </div>
 
-    <!-- 雙欄主內容區 -->
-    <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+    <!-- 主導覽頁籤 -->
+    <div class="flex flex-wrap gap-2 border-b border-slate-200 pb-3">
+      <button id="tab-btn-learn" type="button" onclick="switchTab('learn')"
+        class="px-4 py-2 rounded-xl text-sm font-bold transition cursor-pointer bg-indigo-600 text-white shadow-xs">
+        📖 學習與 AI 摘要測驗
+      </button>
+      <button id="tab-btn-folders" type="button" onclick="switchTab('folders')"
+        class="px-4 py-2 rounded-xl text-sm font-bold transition cursor-pointer bg-white text-slate-600 border border-slate-200 hover:bg-slate-100">
+        📁 收藏資料夾檢視
+      </button>
+      <button id="tab-btn-quizbank" type="button" onclick="switchTab('quizbank')"
+        class="px-4 py-2 rounded-xl text-sm font-bold transition cursor-pointer bg-white text-slate-600 border border-slate-200 hover:bg-slate-100">
+        🎯 題庫刷題介面
+      </button>
+    </div>
 
-      <!-- 左欄：課堂筆記輸入區 -->
-      <section class="lg:col-span-5 bg-white border border-slate-200 rounded-2xl p-5 shadow-sm flex flex-col">
-        <div class="flex items-center justify-between mb-3">
-          <h2 class="text-base font-bold text-slate-900">📝 課堂原始筆記</h2>
-          <span class="px-2 py-0.5 rounded bg-slate-100 text-[11px] font-medium text-slate-500">Draft Input</span>
+    <!-- ==================== TAB 1: 學習介面 ==================== -->
+    <section id="tab-learn" class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+      <!-- 左欄：多格式輸入與筆記編輯 -->
+      <div class="lg:col-span-5 bg-white border border-slate-200 rounded-2xl p-5 shadow-xs space-y-4">
+        <div class="flex items-center justify-between">
+          <h2 class="text-base font-bold text-slate-900">📝 筆記輸入與多格式解析</h2>
+          <span class="text-[11px] px-2 py-0.5 rounded bg-slate-100 text-slate-500 font-medium">TXT / PPTX / DOCX / JPG</span>
         </div>
-        <textarea id="raw-note-input" rows="11"
-          class="w-full rounded-xl border border-slate-300 bg-slate-50/70 p-3.5 text-sm text-slate-700 leading-relaxed focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:bg-white transition"
-          placeholder="貼上或輸入你的課堂筆記...">Week 10–11 重點筆記：
-1. 假設驅動開發（HDD）：在開發新功能前先定義成功指標（Success Metric）與護欄指標（Guardrail Metric）。
-2. Feature Toggle：可動態控制功能 ON/OFF 與灰度發布比例（rollout），發生異常時可作為 Kill Switch 立即關閉。
-3. DevSecOps 安全原則：前端隱藏按鈕僅為 UI 體驗，絕非權限控管；後端 API 必須強制驗證使用者身分（401）與角色/開關狀態（403）。</textarea>
-        <div class="mt-3.5 flex items-center justify-between gap-2">
-          <span id="note-save-msg" class="text-xs font-medium hidden"></span>
-          <button type="button" onclick="applyNotePreview()"
-            class="ml-auto px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-900 text-white text-xs font-semibold shadow-xs transition cursor-pointer">
-            更新筆記預覽
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div>
+            <label class="block text-[11px] font-semibold text-slate-500 mb-1">筆記標題</label>
+            <input id="note-title-input" type="text" value="DevSecOps 與 HDD 核心重點"
+              class="w-full rounded-xl border border-slate-300 px-3 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+          </div>
+          <div>
+            <label class="block text-[11px] font-semibold text-slate-500 mb-1">儲存資料夾</label>
+            <select id="folder-select"
+              class="w-full rounded-xl border border-slate-300 px-2.5 py-1.5 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500">
+              <option value="預設資料夾">預設資料夾</option>
+              <option value="DevSecOps 期中複習">DevSecOps 期中複習</option>
+              <option value="重要考點收藏">重要考點收藏</option>
+            </select>
+          </div>
+        </div>
+
+        <!-- 多格式檔案上傳 -->
+        <div class="rounded-xl border border-dashed border-indigo-300 bg-indigo-50/40 p-3 flex flex-wrap items-center justify-between gap-2">
+          <div class="text-xs text-slate-600">
+            <p class="font-semibold text-indigo-900">上傳課程檔案自動解析</p>
+            <p class="text-[11px] text-slate-500">支援 .txt / .md / .pptx / .docx / .jpg / .png</p>
+          </div>
+          <label class="px-3 py-1.5 rounded-lg bg-white border border-indigo-200 text-indigo-700 text-xs font-bold hover:bg-indigo-50 cursor-pointer shadow-2xs">
+            <span id="upload-btn-label">選擇檔案</span>
+            <input id="file-upload-input" type="file" accept=".txt,.md,.csv,.pptx,.docx,.jpg,.jpeg,.png" class="hidden" onchange="handleFileUpload(event)" />
+          </label>
+        </div>
+
+        <div id="parse-degraded-banner" class="hidden rounded-xl border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-800"></div>
+
+        <textarea id="raw-note-input" rows="10"
+          class="w-full rounded-xl border border-slate-300 bg-slate-50/60 p-3 text-xs sm:text-sm text-slate-700 leading-relaxed focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:bg-white"
+          placeholder="貼上或上傳筆記內容...">持續整合（CI）：每次發起 Pull Request 自動執行語法檢查與單元測試，確保主分支可隨時部署。
+最小權限原則：後端 API 必須強制驗證使用者身分（401）與角色權限（403），不可只依賴前端隱藏按鈕。
+假設驅動開發（HDD）：透過 Feature Toggle 控制功能 ON/OFF 與灰度比例（Rollout），搭配成功指標與護欄指標驗證功能成效。</textarea>
+
+        <div class="flex flex-wrap gap-2">
+          <button id="btn-save-note" type="button" onclick="saveNoteToFolder()"
+            class="flex-1 px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-900 text-white text-xs font-semibold transition cursor-pointer">
+            📁 收藏筆記到資料夾
           </button>
         </div>
-      </section>
+      </div>
 
-      <!-- 右欄：AI 結構化摘要 + 課後小測驗 -->
-      <div class="lg:col-span-7 space-y-6">
+      <!-- 右欄：AI 摘要 + 動態 3 題小測驗 -->
+      <div class="lg:col-span-7 space-y-5">
 
-        <!-- 功能 2：進階結構化摘要 -->
-        <section class="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm">
-          <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
+        <!-- 1. 結構化摘要區 -->
+        <div class="bg-white border border-slate-200 rounded-2xl p-5 shadow-xs">
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
             <div class="flex items-center gap-2">
-              <h2 class="text-base font-bold text-slate-900">1. AI 筆記摘要</h2>
-              {% if summary_v2_on %}
-                <span class="px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800">
-                  summary_v2: ON
-                </span>
-              {% else %}
-                <span class="px-2.5 py-0.5 rounded-full text-xs font-bold bg-slate-200 text-slate-700">
-                  summary_v2: OFF
-                </span>
-              {% endif %}
+              <h2 class="text-base font-bold text-slate-900">1. AI 結構化筆記摘要</h2>
+              <span class="px-2.5 py-0.5 rounded-full text-xs font-bold {{ 'bg-emerald-100 text-emerald-800' if summary_v2_on else 'bg-slate-200 text-slate-700' }}">
+                summary_v2: {{ 'ON' if summary_v2_on else 'OFF' }}
+              </span>
             </div>
-            <button type="button" onclick="fetchSummaryApi()"
-              class="px-3 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-xs font-semibold text-indigo-700 border border-indigo-200 transition cursor-pointer">
-              驗證後端 API 權限
-            </button>
+            {% if summary_v2_on %}
+              <button id="btn-gen-summary" type="button" onclick="generateSummary()"
+                class="px-3.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition cursor-pointer flex items-center gap-1.5">
+                <span>✨ 依筆記動態整理重點</span>
+              </button>
+            {% endif %}
           </div>
 
-          <div id="summary-api-alert" class="hidden mb-3"></div>
+          <div id="summary-alert-box" class="hidden mb-3"></div>
 
           {% if summary_v2_on %}
-            <!-- ON 狀態同步預覽筆記來源（解決 ON 模式點擊更新預覽無視覺回饋的問題） -->
-            <div id="on-note-preview-box" class="mb-3.5 rounded-xl bg-indigo-50/50 border border-indigo-100 p-3">
-              <p class="text-[11px] font-bold text-indigo-700 mb-1">目前套用筆記來源預覽：</p>
-              <p id="on-note-preview-text" class="text-xs text-slate-600 line-clamp-2 leading-relaxed">
-                Week 10–11 重點筆記：假設驅動開發（HDD）、Feature Toggle 與 DevSecOps 後端權限控管原則。
-              </p>
+            <p class="text-xs font-semibold text-indigo-600 mb-2">變體 B（ON）：依筆記內容動態萃取「核心概念 + 考點對比表」</p>
+            <div id="summary-loading" class="hidden py-6 text-center text-xs text-indigo-600 font-semibold">
+              ⏳ 正在分析筆記並生成結構化對比表...
             </div>
-
-            <p class="text-xs font-semibold text-indigo-600 mb-2">變體 B（ON）：核心概念 + 考點對比表</p>
-            <div class="overflow-x-auto border border-slate-200 rounded-xl">
-              <table class="w-full text-sm text-left">
-                <thead class="bg-slate-100 text-slate-700 text-xs uppercase">
+            <div id="summary-table-wrap" class="overflow-x-auto border border-slate-200 rounded-xl">
+              <table class="w-full text-xs sm:text-sm text-left">
+                <thead class="bg-slate-100 text-slate-700 text-xs">
                   <tr>
                     <th class="px-4 py-2.5 border-b border-slate-200 w-1/3">核心概念</th>
-                    <th class="px-4 py-2.5 border-b border-slate-200">考點與實驗重點</th>
+                    <th class="px-4 py-2.5 border-b border-slate-200">考點與重點整理</th>
                   </tr>
                 </thead>
                 <tbody id="summary-table-body" class="divide-y divide-slate-200 text-slate-700">
-                  <tr class="hover:bg-slate-50 transition">
-                    <td class="px-4 py-2.5 font-semibold text-slate-900">Feature Toggle</td>
-                    <td class="px-4 py-2.5">控制功能 ON / OFF 與 rollout 比例，必要時可作 Kill Switch。</td>
-                  </tr>
-                  <tr class="hover:bg-slate-50 transition">
-                    <td class="px-4 py-2.5 font-semibold text-slate-900">Server-side Check</td>
-                    <td class="px-4 py-2.5">前端隱藏不等於安全控管，後端 API 仍須驗證身分與狀態/權限。</td>
+                  <tr>
+                    <td class="px-4 py-2.5 font-semibold text-slate-900">尚未生成</td>
+                    <td class="px-4 py-2.5 text-slate-500">請點擊右上角「✨ 依筆記動態整理重點」，系統將解析左側真實筆記生成對比表！</td>
                   </tr>
                 </tbody>
               </table>
             </div>
           {% else %}
-            <p class="text-xs font-semibold text-slate-500 mb-2">變體 A（OFF）：一般文字摘要</p>
-            <p id="plain-summary-text" class="text-sm text-slate-700 bg-slate-50 p-3.5 rounded-xl border border-slate-200 leading-relaxed whitespace-pre-line">
-              本節介紹假設驅動開發（HDD）與 Feature Toggles：透過明確的成功指標與護欄指標驗證功能改動，並確保後端 API 同步受控。
-            </p>
-          {% endif %}
-        </section>
-
-        <!-- 功能 1：一鍵生成 3 題小測驗 -->
-        <section class="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm">
-          <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
-            <div class="flex items-center gap-2">
-              <h2 class="text-base font-bold text-slate-900">2. 課後小測驗</h2>
-              {% if quiz_on %}
-                <span class="px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800">
-                  quiz_generator: ON
-                </span>
-              {% else %}
-                <span class="px-2.5 py-0.5 rounded-full text-xs font-bold bg-slate-200 text-slate-700">
-                  quiz_generator: OFF
-                </span>
-              {% endif %}
+            <p class="text-xs font-semibold text-slate-500 mb-2">變體 A（OFF）：一般文字摘要（結構化摘要功能已關閉）</p>
+            <div class="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-2">
+              <p id="plain-summary-preview" class="text-xs sm:text-sm text-slate-700 leading-relaxed">
+                目前 `ai_structured_summary_v2` 為 OFF，僅顯示一般純文字預覽模式。
+              </p>
+              <button type="button" onclick="generateSummary()"
+                class="px-3 py-1.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-xs font-medium text-slate-700 cursor-pointer">
+                🧪 QA 測試：模擬直接呼叫摘要 API（預期回傳 403）
+              </button>
             </div>
+          {% endif %}
+        </div>
+
+        <!-- 2. 動態 3 題小測驗區 -->
+        <div class="bg-white border border-slate-200 rounded-2xl p-5 shadow-xs">
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <div class="flex items-center gap-2">
+              <h2 class="text-base font-bold text-slate-900">2. 一鍵生成 3 題小測驗</h2>
+              <span class="px-2.5 py-0.5 rounded-full text-xs font-bold {{ 'bg-emerald-100 text-emerald-800' if quiz_on else 'bg-slate-200 text-slate-700' }}">
+                quiz_generator: {{ 'ON' if quiz_on else 'OFF' }}
+              </span>
+            </div>
+            <button id="btn-add-all-quiz" type="button" onclick="addAllQuizzesToBank()"
+              class="hidden px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition cursor-pointer">
+              ➕ 一鍵全部加入題庫
+            </button>
           </div>
 
           {% if quiz_on %}
-            <p class="text-xs font-semibold text-indigo-600 mb-3">變體 B（ON）：顯示「一鍵生成 3 題小測驗」按鈕</p>
-            <button id="quiz-btn" onclick="callQuizApi()"
-              class="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-700 hover:to-violet-700 text-white text-sm font-semibold shadow-sm transition cursor-pointer">
-              <span>✨ 一鍵生成 3 題小測驗</span>
-            </button>
+            <div class="flex flex-wrap items-center gap-2 mb-3">
+              <button id="btn-gen-quiz" type="button" onclick="generateQuiz(false)"
+                class="px-4 py-2 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-700 hover:to-violet-700 text-white text-xs sm:text-sm font-bold shadow-xs transition cursor-pointer">
+                ✨ 一鍵生成 3 題小測驗
+              </button>
+              <button id="btn-regen-quiz" type="button" onclick="generateQuiz(true)"
+                class="hidden px-3.5 py-2 rounded-xl bg-white border border-indigo-300 text-indigo-700 hover:bg-indigo-50 text-xs font-bold transition cursor-pointer">
+                🔄 換一組新題目
+              </button>
+            </div>
           {% else %}
-            <p class="text-xs font-semibold text-slate-500 mb-3">變體 A（OFF）：隱藏小測驗按鈕</p>
-            <div class="bg-slate-50 border border-dashed border-slate-300 rounded-xl p-5 text-center">
-              <p class="text-sm font-medium text-slate-700">目前「課後小測驗」開關已關閉（OFF）</p>
-              <p class="text-xs text-slate-500 mt-1">切換為 OFF 重新載入後，系統不會保留或顯示舊的測驗結果。</p>
-              <button type="button" onclick="callQuizApi()"
-                class="inline-flex items-center gap-1.5 mt-3 px-3.5 py-1.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-xs font-medium text-slate-700 shadow-2xs transition cursor-pointer">
-                🧪 QA 測試：模擬直接呼叫後端 API（驗證 403 阻擋）
+            <div class="bg-slate-50 border border-dashed border-slate-300 rounded-xl p-4 text-center space-y-2">
+              <p class="text-xs sm:text-sm font-medium text-slate-600">目前 `ai_quiz_generator` 開關為 OFF，已隱藏測驗生成功能。</p>
+              <button type="button" onclick="generateQuiz(false)"
+                class="px-3.5 py-1.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-xs font-medium text-slate-700 cursor-pointer">
+                🧪 QA 測試：模擬直接呼叫測驗 API（預期回傳 403 並寫入 Telemetry）
               </button>
             </div>
           {% endif %}
 
-          <div id="quiz-list" class="mt-4"></div>
-        </section>
-
+          <div id="quiz-loading" class="hidden py-5 text-center text-xs text-indigo-600 font-semibold">
+            ⏳ 正在從筆記萃取考點並生成題目...
+          </div>
+          <div id="quiz-list" class="mt-3 space-y-3"></div>
+        </div>
       </div>
-    </div>
-  </main>
+    </section>
 
-  <footer class="max-w-5xl w-full mx-auto px-4 sm:px-6 py-4 text-center text-xs text-slate-400">
-    NotePilot · DevSecOps &amp; Hypothesis-Driven Development Experiment
-  </footer>
+    <!-- ==================== TAB 2: 收藏資料夾檢視 ==================== -->
+    <section id="tab-folders" class="hidden grid grid-cols-1 lg:grid-cols-12 gap-6">
+      <div class="lg:col-span-4 bg-white border border-slate-200 rounded-2xl p-5 shadow-xs space-y-4">
+        <h2 class="text-base font-bold text-slate-900">📁 我的收藏資料夾</h2>
+        <div class="flex gap-2">
+          <input id="new-folder-input" type="text" placeholder="輸入新資料夾名稱..."
+            class="flex-1 rounded-xl border border-slate-300 px-3 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+          <button type="button" onclick="createNewFolder()"
+            class="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold cursor-pointer">新增</button>
+        </div>
+        <div id="folder-list-container" class="space-y-1.5"></div>
+      </div>
+      <div class="lg:col-span-8 bg-white border border-slate-200 rounded-2xl p-5 shadow-xs space-y-4">
+        <div class="flex items-center justify-between">
+          <h2 id="folder-notes-heading" class="text-base font-bold text-slate-900">資料夾筆記列表</h2>
+          <button type="button" onclick="loadFoldersAndNotes()" class="text-xs text-indigo-600 underline cursor-pointer">重新整理</button>
+        </div>
+        <div id="saved-notes-container" class="space-y-3"></div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 3: 題庫刷題介面 ==================== -->
+    <section id="tab-quizbank" class="hidden bg-white border border-slate-200 rounded-2xl p-5 shadow-xs space-y-4">
+      <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
+        <div>
+          <h2 class="text-base font-bold text-slate-900">🎯 個人題庫刷題練習</h2>
+          <p class="text-xs text-slate-500">從學習區「一鍵加入題庫」的題目都會儲存在 SQLite 中，可隨時刷題複習。</p>
+        </div>
+        <div class="flex items-center gap-3">
+          <span id="practice-score-badge" class="px-3 py-1 rounded-full bg-indigo-50 text-indigo-700 text-xs font-bold border border-indigo-200">
+            目前答對：0 / 0 題
+          </span>
+          <button type="button" onclick="loadQuizBank()" class="px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold hover:bg-slate-100 cursor-pointer">
+            🔄 重置作答
+          </button>
+        </div>
+      </div>
+      <div id="quiz-bank-container" class="space-y-4"></div>
+    </section>
+
+    <!-- ==================== W3 TELEMETRY 實驗數據儀表板 ==================== -->
+    <section class="bg-white border border-slate-200 rounded-2xl p-5 shadow-xs space-y-4">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 class="text-sm sm:text-base font-bold text-slate-900">📊 W3 實驗數據追蹤（Telemetry &amp; ON/OFF 變體對照）</h2>
+          <p class="text-xs text-slate-500">自動記錄「一鍵生成測驗點擊數」、API 回應延遲（ms）與 ON / OFF 狀態對照結果</p>
+        </div>
+        <button type="button" onclick="loadTelemetry()" class="px-3 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-semibold text-slate-700 cursor-pointer">
+          刷新數據
+        </button>
+      </div>
+
+      <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div class="rounded-xl bg-slate-50 border border-slate-200 p-3">
+          <p class="text-[11px] text-slate-500 font-medium">一鍵測驗點擊數</p>
+          <p id="tel-quiz-clicks" class="text-xl font-bold text-indigo-700 mt-0.5">0</p>
+        </div>
+        <div class="rounded-xl bg-slate-50 border border-slate-200 p-3">
+          <p class="text-[11px] text-slate-500 font-medium">全站平均 API 延遲</p>
+          <p id="tel-avg-latency" class="text-xl font-bold text-slate-900 mt-0.5">0 ms</p>
+        </div>
+        <div class="rounded-xl bg-emerald-50/70 border border-emerald-200 p-3">
+          <p class="text-[11px] text-emerald-700 font-semibold">變體 ON（測驗成功）</p>
+          <p id="tel-on-stats" class="text-sm font-bold text-emerald-900 mt-1">0 次 · 0 ms</p>
+        </div>
+        <div class="rounded-xl bg-rose-50/70 border border-rose-200 p-3">
+          <p class="text-[11px] text-rose-700 font-semibold">變體 OFF（403 阻擋）</p>
+          <p id="tel-off-stats" class="text-sm font-bold text-rose-900 mt-1">0 次 · 0 ms</p>
+        </div>
+      </div>
+
+      <div id="tel-recent-list" class="text-xs text-slate-600 bg-slate-50 rounded-xl p-3 border border-slate-200 max-h-36 overflow-y-auto space-y-1"></div>
+    </section>
+
+  </main>
 
   <script>
     const currentUserId = "{{ '' if user_id == 'anonymous' else user_id }}";
     const currentUserRole = "{{ '' if role == 'none' else role }}";
 
-    function buildAuthHeaders() {
-      const headers = {};
+    let currentSummaryRows = [];
+    let currentSourceType = "text";
+    let currentQuizzes = [];
+    let quizRound = 1;
+    let activeFolderFilter = "ALL";
+    let pendingSelectionText = "";
+    let practiceAnswered = {};
+    let practiceCorrectCount = 0;
+
+    function buildAuthHeaders(extra = {}) {
+      const headers = { ...extra };
       if (currentUserId) headers["X-User-Id"] = currentUserId;
       if (currentUserRole) headers["X-User-Role"] = currentUserRole;
       return headers;
     }
 
     function escapeHtml(str) {
-      return String(str)
+      return String(str ?? "")
         .replace(/&/g, "&amp;")
         .replace(/</g, "&lt;")
         .replace(/>/g, "&gt;")
         .replace(/"/g, "&quot;");
     }
 
+    function showToast(message, type = "info") {
+      const colors = {
+        success: "bg-emerald-600 text-white",
+        warning: "bg-amber-500 text-white",
+        error: "bg-rose-600 text-white",
+        info: "bg-slate-800 text-white",
+      };
+      const container = document.getElementById("toast-container");
+      const toast = document.createElement("div");
+      toast.className = `pointer-events-auto rounded-xl px-4 py-2.5 text-xs font-semibold shadow-lg transition ${colors[type] || colors.info}`;
+      toast.textContent = message;
+      container.appendChild(toast);
+      setTimeout(() => toast.remove(), 3200);
+    }
+
     function renderErrorAlert(statusCode, detail) {
-      const isUnauthorized = statusCode === 401;
-      const boxClass = isUnauthorized
-        ? "bg-amber-50 border-amber-300 text-amber-900"
-        : "bg-rose-50 border-rose-300 text-rose-900";
-      const title = isUnauthorized ? "未登入驗證失敗 (HTTP 401)" : "權限或開關阻擋 (HTTP 403)";
-      return `
-        <div class="border rounded-xl p-3.5 text-sm ${boxClass}">
-          <p class="font-bold">${title}</p>
-          <p class="text-xs mt-1 opacity-90">${escapeHtml(detail)}</p>
-        </div>
-      `;
+      const is401 = statusCode === 401;
+      const cls = is401 ? "bg-amber-50 border-amber-300 text-amber-900" : "bg-rose-50 border-rose-300 text-rose-900";
+      const title = is401 ? "未登入驗證失敗 (HTTP 401)" : "權限或開關阻擋 (HTTP 403)";
+      return `<div class="border rounded-xl p-3 text-xs ${cls}"><p class="font-bold">${title}</p><p class="mt-1">${escapeHtml(detail)}</p></div>`;
     }
 
-    function applyNotePreview() {
-      const text = document.getElementById("raw-note-input").value.trim();
-      const msg = document.getElementById("note-save-msg");
-
-      if (!text) {
-        msg.textContent = "請先輸入筆記內容再更新預覽";
-        msg.className = "text-xs text-amber-600 font-medium";
-        msg.classList.remove("hidden");
-        return;
-      }
-
-      const plainEl = document.getElementById("plain-summary-text");
-      if (plainEl) {
-        plainEl.textContent = text;
-      }
-      const onPreviewEl = document.getElementById("on-note-preview-text");
-      if (onPreviewEl) {
-        onPreviewEl.textContent = text;
-      }
-
-      msg.textContent = "✓ 已同步更新至右側摘要預覽";
-      msg.className = "text-xs text-emerald-600 font-medium";
-      msg.classList.remove("hidden");
-      setTimeout(() => msg.classList.add("hidden"), 2500);
-    }
-
-    async function fetchSummaryApi() {
-      const alertBox = document.getElementById("summary-api-alert");
-      alertBox.classList.remove("hidden");
-      const res = await fetch("/api/notes/summary-v2", {
-        method: "GET",
-        headers: buildAuthHeaders(),
+    function switchTab(tab) {
+      ["learn", "folders", "quizbank"].forEach(t => {
+        document.getElementById(`tab-${t}`).classList.toggle("hidden", t !== tab);
+        const btn = document.getElementById(`tab-btn-${t}`);
+        btn.className = t === tab
+          ? "px-4 py-2 rounded-xl text-sm font-bold transition cursor-pointer bg-indigo-600 text-white shadow-xs"
+          : "px-4 py-2 rounded-xl text-sm font-bold transition cursor-pointer bg-white text-slate-600 border border-slate-200 hover:bg-slate-100";
       });
-      const data = await res.json();
+      if (tab === "folders") loadFoldersAndNotes();
+      if (tab === "quizbank") loadQuizBank();
+    }
 
-      if (!res.ok) {
-        alertBox.innerHTML = renderErrorAlert(res.status, data.detail || "存取遭拒");
-        return;
-      }
+    async function handleFileUpload(event) {
+      const file = event.target.files[0];
+      if (!file) return;
+      document.getElementById("upload-btn-label").textContent = "解析中...";
+      const reader = new FileReader();
+      reader.onload = async () => {
+        const dataUrl = String(reader.result || "");
+        const base64 = dataUrl.includes(",") ? dataUrl.split(",")[1] : "";
+        try {
+          const res = await fetch("/api/notes/parse-file", {
+            method: "POST",
+            headers: buildAuthHeaders({ "Content-Type": "application/json" }),
+            body: JSON.stringify({ filename: file.name, content_base64: base64 }),
+          });
+          const data = await res.json();
+          if (!res.ok) {
+            showToast(data.detail || "檔案解析失敗", "error");
+            return;
+          }
+          document.getElementById("raw-note-input").value = data.extracted_text;
+          document.getElementById("note-title-input").value = file.name.replace(/\.[^/.]+$/, "");
+          currentSourceType = data.source_type;
+          const banner = document.getElementById("parse-degraded-banner");
+          if (data.degraded) {
+            banner.textContent = "⚠️ 降級模式通知：" + data.notice;
+            banner.classList.remove("hidden");
+            showToast("圖片已進入離線降級編輯模式", "warning");
+          } else {
+            banner.classList.add("hidden");
+            showToast(data.notice, "success");
+          }
+          loadTelemetry();
+        } finally {
+          document.getElementById("upload-btn-label").textContent = "選擇檔案";
+          event.target.value = "";
+        }
+      };
+      reader.readAsDataURL(file);
+    }
 
-      alertBox.innerHTML = `
-        <div class="bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl p-2.5 text-xs font-medium">
-          ✓ API 驗證成功 (HTTP 200)：已確認使用者 ${escapeHtml(data.user_id)} 具備權限且功能開關為 ON。
-        </div>
-      `;
-      const tbody = document.getElementById("summary-table-body");
-      if (tbody && Array.isArray(data.rows)) {
-        tbody.innerHTML = data.rows.map(r => `
-          <tr class="hover:bg-slate-50 transition">
-            <td class="px-4 py-2.5 font-semibold text-slate-900">${escapeHtml(r.concept)}</td>
-            <td class="px-4 py-2.5">${escapeHtml(r.point)}</td>
-          </tr>
-        `).join("");
+    async function generateSummary() {
+      const noteText = document.getElementById("raw-note-input").value.trim();
+      const alertBox = document.getElementById("summary-alert-box");
+      const loading = document.getElementById("summary-loading");
+      alertBox.classList.add("hidden");
+      if (loading) loading.classList.remove("hidden");
+
+      try {
+        const res = await fetch("/api/notes/summary-v2", {
+          method: "POST",
+          headers: buildAuthHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({ note_text: noteText }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          alertBox.innerHTML = renderErrorAlert(res.status, data.detail || "請求遭拒");
+          alertBox.classList.remove("hidden");
+          showToast(`摘要 API 回傳 HTTP ${res.status}`, "error");
+          loadTelemetry();
+          return;
+        }
+        currentSummaryRows = data.rows || [];
+        const tbody = document.getElementById("summary-table-body");
+        if (tbody) {
+          tbody.innerHTML = currentSummaryRows.map(r => `
+            <tr class="hover:bg-slate-50 transition">
+              <td class="px-4 py-2.5 font-semibold text-slate-900">${escapeHtml(r.concept)}</td>
+              <td class="px-4 py-2.5">${escapeHtml(r.point)}</td>
+            </tr>
+          `).join("");
+        }
+        if (data.degraded) {
+          alertBox.innerHTML = `<div class="rounded-xl border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-800">⚡ 降級模式運行中：${escapeHtml(data.notice)}（耗時 ${data.latency_ms} ms）</div>`;
+          alertBox.classList.remove("hidden");
+        }
+        showToast(`結構化摘要生成完成（${data.latency_ms} ms）`, "success");
+        loadTelemetry();
+      } finally {
+        if (loading) loading.classList.add("hidden");
       }
     }
 
-    async function callQuizApi() {
+    async function generateQuiz(isRegenerate) {
+      if (isRegenerate) quizRound += 1;
+      else quizRound = 1;
+
+      const noteText = document.getElementById("raw-note-input").value.trim();
+      const loading = document.getElementById("quiz-loading");
       const container = document.getElementById("quiz-list");
-      container.innerHTML = `<p class="text-xs text-slate-500">正在向伺服器驗證權限並生成測驗...</p>`;
+      loading.classList.remove("hidden");
 
-      const res = await fetch("/api/notes/quiz", {
+      try {
+        const res = await fetch("/api/notes/quiz", {
+          method: "POST",
+          headers: buildAuthHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({ note_text: noteText, round: quizRound }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          container.innerHTML = renderErrorAlert(res.status, data.detail || "測驗功能已關閉或權限不足");
+          showToast(`測驗 API 被阻擋 (HTTP ${res.status})`, "error");
+          loadTelemetry();
+          return;
+        }
+        currentQuizzes = data.questions || [];
+        const regenBtn = document.getElementById("btn-regen-quiz");
+        const addAllBtn = document.getElementById("btn-add-all-quiz");
+        if (regenBtn) regenBtn.classList.remove("hidden");
+        if (addAllBtn) addAllBtn.classList.remove("hidden");
+
+        container.innerHTML = currentQuizzes.map((q, idx) => `
+          <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-2.5">
+            <div class="flex items-start justify-between gap-2">
+              <p class="text-xs sm:text-sm font-bold text-slate-900">${escapeHtml(q.question)}</p>
+              <button type="button" onclick="addSingleQuiz(${idx})"
+                class="shrink-0 px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-bold hover:bg-emerald-100 cursor-pointer">
+                + 加入題庫
+              </button>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-xs">
+              ${(q.options || []).map((opt, oIdx) => `
+                <div class="px-3 py-1.5 rounded-lg border border-slate-200 bg-white ${oIdx === q.answer_index ? 'ring-1 ring-emerald-300' : ''}">
+                  <span class="font-bold text-indigo-600">${String.fromCharCode(65 + oIdx)}.</span> ${escapeHtml(opt)}
+                </div>
+              `).join("")}
+            </div>
+            <p class="text-[11px] text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-lg">
+              正解：${String.fromCharCode(65 + (q.answer_index || 0))} ｜ ${escapeHtml(q.explanation)}
+            </p>
+          </div>
+        `).join("");
+        showToast(`第 ${quizRound} 輪測驗已生成（${data.latency_ms} ms）`, "success");
+        loadTelemetry();
+      } finally {
+        loading.classList.add("hidden");
+      }
+    }
+
+    async function addSingleQuiz(idx) {
+      const q = currentQuizzes[idx];
+      if (!q) return;
+      await saveQuizzesToBank([q]);
+    }
+
+    async function addAllQuizzesToBank() {
+      if (!currentQuizzes.length) return;
+      await saveQuizzesToBank(currentQuizzes);
+    }
+
+    async function saveQuizzesToBank(questions) {
+      const title = document.getElementById("note-title-input").value.trim() || "未命名筆記";
+      const res = await fetch("/api/quiz-bank", {
         method: "POST",
-        headers: buildAuthHeaders(),
+        headers: buildAuthHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ note_title: title, questions }),
       });
       const data = await res.json();
-
       if (!res.ok) {
-        container.innerHTML = renderErrorAlert(res.status, data.detail || "功能未啟用或權限不足");
+        showToast(data.detail || "加入題庫失敗", "error");
         return;
       }
-
-      const items = (data.questions || [])
-        .map(q => `<li class="bg-white border border-slate-200 rounded-xl p-3 text-sm text-slate-800 shadow-2xs">${escapeHtml(q)}</li>`)
-        .join("");
-
-      container.innerHTML = `
-        <div class="bg-indigo-50/70 border border-indigo-200 rounded-2xl p-4">
-          <p class="text-xs font-bold text-indigo-800 mb-2.5">已為 ${escapeHtml(data.user_id)} 生成以下 3 題隨堂測驗：</p>
-          <ul class="space-y-2">${items}</ul>
-        </div>
-      `;
+      showToast(`已成功將 ${data.added_count} 題存入 SQLite 題庫！`, "success");
     }
+
+    async function saveNoteToFolder() {
+      const title = document.getElementById("note-title-input").value.trim() || "未命名筆記";
+      const rawText = document.getElementById("raw-note-input").value.trim();
+      const folderName = document.getElementById("folder-select").value;
+      const res = await fetch("/api/notes", {
+        method: "POST",
+        headers: buildAuthHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({
+          title,
+          raw_text: rawText,
+          source_type: currentSourceType,
+          summary_rows: currentSummaryRows,
+          folder_name: folderName,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.detail || "收藏失敗", "error");
+        return;
+      }
+      showToast(`筆記已收藏至「${folderName}」！`, "success");
+    }
+
+    async function refreshFolderOptions() {
+      if (!currentUserId || !["student", "admin"].includes(currentUserRole)) return;
+      const res = await fetch("/api/folders", { headers: buildAuthHeaders() });
+      if (!res.ok) return;
+      const data = await res.json();
+      const sel = document.getElementById("folder-select");
+      const current = sel.value;
+      sel.innerHTML = (data.folders || []).map(f => `<option value="${escapeHtml(f.name)}">${escapeHtml(f.name)}</option>`).join("");
+      if ([...sel.options].some(o => o.value === current)) sel.value = current;
+    }
+
+    async function loadFoldersAndNotes() {
+      const fContainer = document.getElementById("folder-list-container");
+      const nContainer = document.getElementById("saved-notes-container");
+      if (!currentUserId || !["student", "admin"].includes(currentUserRole)) {
+        fContainer.innerHTML = renderErrorAlert(currentUserId ? 403 : 401, "請先切換為 Student 或 Admin 身分以存取收藏資料夾。");
+        nContainer.innerHTML = "";
+        return;
+      }
+      const [fRes, nRes] = await Promise.all([
+        fetch("/api/folders", { headers: buildAuthHeaders() }),
+        fetch(`/api/notes?folder_name=${encodeURIComponent(activeFolderFilter)}`, { headers: buildAuthHeaders() }),
+      ]);
+      const fData = await fRes.json();
+      const nData = await nRes.json();
+
+      fContainer.innerHTML = `
+        <button type="button" onclick="selectFolder('ALL')"
+          class="w-full text-left px-3 py-2 rounded-xl text-xs font-bold flex justify-between cursor-pointer ${activeFolderFilter === 'ALL' ? 'bg-indigo-50 text-indigo-700 border border-indigo-200' : 'hover:bg-slate-100 text-slate-700'}">
+          <span>📂 全部收藏筆記</span>
+        </button>
+      ` + (fData.folders || []).map(f => `
+        <button type="button" onclick="selectFolder('${escapeHtml(f.name)}')"
+          class="w-full text-left px-3 py-2 rounded-xl text-xs font-semibold flex justify-between cursor-pointer ${activeFolderFilter === f.name ? 'bg-indigo-50 text-indigo-700 border border-indigo-200' : 'hover:bg-slate-100 text-slate-700'}">
+          <span>📁 ${escapeHtml(f.name)}</span>
+          <span class="px-2 py-0.5 rounded-full bg-slate-200 text-slate-700 text-[10px]">${f.note_count}</span>
+        </button>
+      `).join("");
+
+      const notes = nData.notes || [];
+      document.getElementById("folder-notes-heading").textContent = activeFolderFilter === "ALL" ? "全部收藏筆記" : `📁 ${activeFolderFilter}`;
+      if (!notes.length) {
+        nContainer.innerHTML = `<p class="text-xs text-slate-400 py-6 text-center">此資料夾目前沒有筆記，請到「學習區」點擊收藏筆記！</p>`;
+        return;
+      }
+      nContainer.innerHTML = notes.map(n => `
+        <div class="rounded-xl border border-slate-200 p-4 space-y-2 bg-slate-50/50">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-2">
+              <span class="px-2 py-0.5 rounded bg-indigo-100 text-indigo-700 text-[10px] font-bold uppercase">${escapeHtml(n.source_type)}</span>
+              <h3 class="text-sm font-bold text-slate-900">${escapeHtml(n.title)}</h3>
+              <span class="text-[11px] text-slate-500">· ${escapeHtml(n.folder_name)}</span>
+            </div>
+            <div class="flex gap-2">
+              <button type="button" onclick="deleteNote(${n.id})" class="text-xs text-rose-600 hover:underline cursor-pointer">刪除</button>
+            </div>
+          </div>
+          <p class="text-xs text-slate-600 whitespace-pre-line bg-white p-2.5 rounded-lg border border-slate-200">${escapeHtml(n.raw_text)}</p>
+          ${(n.summary_rows && n.summary_rows.length) ? `
+            <div class="text-[11px] text-slate-600 space-y-1">
+              ${n.summary_rows.map(r => `<div>• <strong>${escapeHtml(r.concept)}：</strong>${escapeHtml(r.point)}</div>`).join("")}
+            </div>
+          ` : ""}
+        </div>
+      `).join("");
+    }
+
+    function selectFolder(name) {
+      activeFolderFilter = name;
+      loadFoldersAndNotes();
+    }
+
+    async function createNewFolder() {
+      const input = document.getElementById("new-folder-input");
+      const name = input.value.trim();
+      if (!name) return;
+      const res = await fetch("/api/folders", {
+        method: "POST",
+        headers: buildAuthHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ name }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.detail || "建立資料夾失敗", "error");
+        return;
+      }
+      input.value = "";
+      showToast(`已建立資料夾「${name}」`, "success");
+      refreshFolderOptions();
+      loadFoldersAndNotes();
+    }
+
+    async function deleteNote(id) {
+      const res = await fetch(`/api/notes/${id}`, { method: "DELETE", headers: buildAuthHeaders() });
+      if (res.ok) {
+        showToast("已刪除筆記", "info");
+        loadFoldersAndNotes();
+      }
+    }
+
+    async function loadQuizBank() {
+      const container = document.getElementById("quiz-bank-container");
+      practiceAnswered = {};
+      practiceCorrectCount = 0;
+      if (!currentUserId || !["student", "admin"].includes(currentUserRole)) {
+        container.innerHTML = renderErrorAlert(currentUserId ? 403 : 401, "請先切換為 Student 或 Admin 身分以進行刷題練習。");
+        return;
+      }
+      const res = await fetch("/api/quiz-bank", { headers: buildAuthHeaders() });
+      const data = await res.json();
+      const items = data.items || [];
+      document.getElementById("practice-score-badge").textContent = `目前答對：0 / ${items.length} 題`;
+      if (!items.length) {
+        container.innerHTML = `<p class="text-xs text-slate-400 py-6 text-center">題庫目前是空的，請先在學習區生成題目並點擊「+ 加入題庫」！</p>`;
+        return;
+      }
+      container.innerHTML = items.map((item, idx) => `
+        <div id="bank-card-${item.id}" class="rounded-xl border border-slate-200 p-4 space-y-2.5 bg-slate-50/40">
+          <div class="flex items-start justify-between gap-2">
+            <div>
+              <span class="text-[11px] font-semibold text-indigo-600">來源：${escapeHtml(item.note_title)}</span>
+              <p class="text-sm font-bold text-slate-900 mt-0.5">${idx + 1}. ${escapeHtml(item.question)}</p>
+            </div>
+            <button type="button" onclick="deleteBankItem(${item.id})" class="text-xs text-rose-500 hover:underline cursor-pointer">移除</button>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+            ${(item.options || []).map((opt, oIdx) => `
+              <button type="button" id="opt-${item.id}-${oIdx}" onclick="answerBank(${item.id}, ${oIdx}, ${item.answer_index}, ${items.length})"
+                class="text-left px-3 py-2 rounded-lg border border-slate-200 bg-white hover:bg-indigo-50 transition cursor-pointer">
+                <span class="font-bold">${String.fromCharCode(65 + oIdx)}.</span> ${escapeHtml(opt)}
+              </button>
+            `).join("")}
+          </div>
+          <p id="bank-exp-${item.id}" class="hidden text-xs rounded-lg p-2.5"></p>
+        </div>
+      `).join("");
+    }
+
+    function answerBank(itemId, chosen, correct, total) {
+      if (practiceAnswered[itemId]) return;
+      practiceAnswered[itemId] = true;
+      const isRight = chosen === correct;
+      if (isRight) practiceCorrectCount += 1;
+
+      const chosenBtn = document.getElementById(`opt-${itemId}-${chosen}`);
+      const correctBtn = document.getElementById(`opt-${itemId}-${correct}`);
+      if (chosenBtn) chosenBtn.className = isRight
+        ? "text-left px-3 py-2 rounded-lg border border-emerald-500 bg-emerald-100 text-emerald-900 font-bold"
+        : "text-left px-3 py-2 rounded-lg border border-rose-500 bg-rose-100 text-rose-900 font-bold";
+      if (!isRight && correctBtn) {
+        correctBtn.className = "text-left px-3 py-2 rounded-lg border border-emerald-500 bg-emerald-50 text-emerald-900 font-semibold";
+      }
+      const exp = document.getElementById(`bank-exp-${itemId}`);
+      exp.className = isRight ? "text-xs rounded-lg p-2.5 bg-emerald-50 text-emerald-800" : "text-xs rounded-lg p-2.5 bg-rose-50 text-rose-800";
+      exp.textContent = isRight ? "✓ 答對了！" : `✕ 答錯了，正確答案為選項 ${String.fromCharCode(65 + correct)}。`;
+      exp.classList.remove("hidden");
+      document.getElementById("practice-score-badge").textContent = `目前答對：${practiceCorrectCount} / ${total} 題`;
+    }
+
+    async function deleteBankItem(id) {
+      const res = await fetch(`/api/quiz-bank/${id}`, { method: "DELETE", headers: buildAuthHeaders() });
+      if (res.ok) {
+        showToast("已從題庫移除", "info");
+        loadQuizBank();
+      }
+    }
+
+    // 反白文字偵測（支援 textarea 與一般網頁文字）
+    document.addEventListener("mouseup", (e) => {
+      const modal = document.getElementById("highlight-modal");
+      const btn = document.getElementById("highlight-ask-btn");
+      if (!modal.classList.contains("hidden") || e.target.id === "highlight-ask-btn") return;
+
+      let selected = "";
+      const ta = document.getElementById("raw-note-input");
+      if (document.activeElement === ta && ta.selectionStart !== ta.selectionEnd) {
+        selected = ta.value.substring(ta.selectionStart, ta.selectionEnd).trim();
+      } else {
+        selected = (window.getSelection()?.toString() || "").trim();
+      }
+
+      if (selected.length >= 2) {
+        pendingSelectionText = selected;
+        btn.style.left = `${Math.min(window.innerWidth - 150, Math.max(12, e.clientX - 40))}px`;
+        btn.style.top = `${Math.max(12, e.clientY - 42)}px`;
+        btn.classList.remove("hidden");
+      } else {
+        btn.classList.add("hidden");
+      }
+    });
+
+    function openHighlightModal() {
+      document.getElementById("highlight-ask-btn").classList.add("hidden");
+      document.getElementById("modal-selected-text").textContent = pendingSelectionText;
+      document.getElementById("modal-ai-answer").classList.add("hidden");
+      document.getElementById("highlight-modal").classList.remove("hidden");
+    }
+
+    function closeHighlightModal() {
+      document.getElementById("highlight-modal").classList.add("hidden");
+    }
+
+    async function submitHighlightAsk() {
+      const btn = document.getElementById("modal-ask-submit");
+      const ansBox = document.getElementById("modal-ai-answer");
+      const question = document.getElementById("modal-user-question").value;
+      const fullNote = document.getElementById("raw-note-input").value;
+      btn.textContent = "思考中...";
+      try {
+        const res = await fetch("/api/ai/ask-selection", {
+          method: "POST",
+          headers: buildAuthHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({ selected_text: pendingSelectionText, full_note: fullNote, question }),
+        });
+        const data = await res.json();
+        ansBox.classList.remove("hidden");
+        if (!res.ok) {
+          ansBox.innerHTML = renderErrorAlert(res.status, data.detail || "請先切換為合法登入身分");
+          return;
+        }
+        ansBox.textContent = data.answer + (data.degraded ? "\n（註：目前為本地智慧解析降級回答）" : "");
+        loadTelemetry();
+      } finally {
+        btn.textContent = "送出詢問";
+      }
+    }
+
+    async function loadTelemetry() {
+      const res = await fetch("/api/telemetry/summary");
+      if (!res.ok) return;
+      const data = await res.json();
+      document.getElementById("tel-quiz-clicks").textContent = data.quiz_clicks;
+      document.getElementById("tel-avg-latency").textContent = `${data.avg_latency_ms} ms`;
+      document.getElementById("tel-on-stats").textContent =
+        `${data.variants.ON.count} 次（成功 ${data.variants.ON.success_count}）· ${data.variants.ON.avg_latency_ms} ms`;
+      document.getElementById("tel-off-stats").textContent =
+        `${data.variants.OFF.count} 次（403 阻擋 ${data.variants.OFF.blocked_403_count}）· ${data.variants.OFF.avg_latency_ms} ms`;
+
+      const list = document.getElementById("tel-recent-list");
+      const events = data.recent_events || [];
+      list.innerHTML = events.length
+        ? events.map(ev => `<div>[${escapeHtml(ev.created_at)}] <strong>${escapeHtml(ev.event_name)}</strong> · user=${escapeHtml(ev.user_id)} · quiz_flag=${ev.quiz_flag_on ? 'ON' : 'OFF'} · status=${ev.status_code} · ${ev.latency_ms} ms</div>`).join("")
+        : "<div class='text-slate-400'>尚無實驗事件紀錄，點擊上方按鈕即可開始記錄！</div>";
+    }
+
+    refreshFolderOptions();
+    loadTelemetry();
   </script>
 </body>
 </html>
