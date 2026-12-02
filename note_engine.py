@@ -7,7 +7,38 @@ import re
 import struct
 import xml.etree.ElementTree as ET
 import zipfile
+from collections import Counter
 from typing import Any
+
+
+def _clean_slide_line(line: str) -> str:
+    # 將舊版 PPT Wingdings 箭頭私用字元轉為標準箭頭
+    text = re.sub(r"[\uf0d0-\uf0ff]", " ⇨ ", line)
+    # 合併中文之間多餘的單一空格（例如「命 題 邏 輯」->「命題邏輯」）
+    for _ in range(3):
+        text = re.sub(r"(?<=[\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])", "", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    return text
+
+
+def _remove_repeated_headers_footers(pages_lines: list[list[str]]) -> list[list[str]]:
+    if len(pages_lines) < 3:
+        return pages_lines
+
+    line_page_freq: Counter[str] = Counter()
+    for lines in pages_lines:
+        unique_lines = {ln.strip() for ln in lines if ln.strip()}
+        for ul in unique_lines:
+            line_page_freq[ul] += 1
+
+    threshold = max(3, len(pages_lines) // 3)
+    repeated = {ln for ln, cnt in line_page_freq.items() if cnt >= threshold}
+
+    cleaned_pages: list[list[str]] = []
+    for lines in pages_lines:
+        kept = [ln for ln in lines if ln.strip() not in repeated]
+        cleaned_pages.append(kept)
+    return cleaned_pages
 
 
 def _extract_image_dimensions(raw_bytes: bytes, ext: str) -> str:
@@ -84,26 +115,36 @@ def parse_uploaded_file(filename: str, raw_bytes: bytes) -> dict[str, Any]:
 
     if ext == ".pptx":
         try:
-            slides_text: list[str] = []
+            pages_lines: list[list[str]] = []
             with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
                 slide_names = sorted(
                     [n for n in zf.namelist() if re.match(r"ppt/slides/slide\d+\.xml$", n)],
                     key=lambda s: int(re.findall(r"\d+", s)[-1]),
                 )
-                for idx, sname in enumerate(slide_names, start=1):
+                for sname in slide_names:
                     root = ET.fromstring(zf.read(sname))
-                    texts = [el.text.strip() for el in root.iter() if el.tag.endswith("}t") and el.text and el.text.strip()]
-                    if texts:
-                        slides_text.append(f"[投影片 {idx}] " + " ".join(texts))
-            combined = "\n".join(slides_text).strip()
-            if not combined:
-                combined = f"已讀取 {filename}，但投影片中未偵測到可擷取的文字內容。"
+                    lines = []
+                    for p in root.iter():
+                        if p.tag.endswith("}p"):
+                            t = "".join(el.text for el in p.iter() if el.tag.endswith("}t") and el.text)
+                            cleaned = _clean_slide_line(t)
+                            if cleaned:
+                                lines.append(cleaned)
+                    pages_lines.append(lines)
+
+            filtered_pages = _remove_repeated_headers_footers(pages_lines)
+            slides_text = [
+                f"[投影片 {idx}] " + "\n".join(lines)
+                for idx, lines in enumerate(filtered_pages, start=1)
+                if lines
+            ]
+            combined = "\n\n".join(slides_text).strip() or f"已讀取 {filename}，但投影片中未偵測到可擷取的文字內容。"
             return {
                 "source_type": "pptx",
                 "filename": filename,
                 "extracted_text": combined,
                 "degraded": False,
-                "notice": f"已成功解析 PPTX 投影片共 {len(slides_text)} 頁。",
+                "notice": f"已成功解析 PPTX 投影片共 {len(pages_lines)} 頁。",
             }
         except Exception as exc:
             raise ValueError(f"無法解析 PPTX 檔案（{exc}）")
@@ -118,12 +159,10 @@ def parse_uploaded_file(filename: str, raw_bytes: bytes) -> dict[str, Any]:
                 for p in root.iter():
                     if p.tag.endswith("}p"):
                         runs = [el.text for el in p.iter() if el.tag.endswith("}t") and el.text]
-                        line = "".join(runs).strip()
+                        line = _clean_slide_line("".join(runs))
                         if line:
                             paragraphs.append(line)
-            combined = "\n".join(paragraphs).strip()
-            if not combined:
-                combined = f"已讀取 {filename}，但文件中未偵測到文字段落。"
+            combined = "\n".join(paragraphs).strip() or f"已讀取 {filename}，但文件中未偵測到文字段落。"
             return {
                 "source_type": "docx",
                 "filename": filename,
@@ -135,26 +174,32 @@ def parse_uploaded_file(filename: str, raw_bytes: bytes) -> dict[str, Any]:
             raise ValueError(f"無法解析 DOCX 檔案（{exc}）")
 
     if ext == ".pdf":
-        pages_text: list[str] = []
+        pages_lines: list[list[str]] = []
         used_fallback = False
         try:
             from pypdf import PdfReader
 
             reader = PdfReader(io.BytesIO(raw_bytes))
-            for idx, page in enumerate(reader.pages, start=1):
-                txt = (page.extract_text() or "").strip()
-                if txt:
-                    pages_text.append(f"[PDF 第 {idx} 頁] {txt}")
+            for page in reader.pages:
+                raw_txt = page.extract_text() or ""
+                lines = [_clean_slide_line(ln) for ln in raw_txt.splitlines()]
+                pages_lines.append([ln for ln in lines if ln])
         except ImportError:
             used_fallback = True
             raw_text = raw_bytes.decode("latin-1", errors="ignore")
             chunks = re.findall(r"\(([^()]{2,200})\)\s*Tj", raw_text)
             if chunks:
-                pages_text.append("[PDF 第 1 頁] " + " ".join(chunks))
+                pages_lines.append([_clean_slide_line(" ".join(chunks))])
         except Exception as exc:
             raise ValueError(f"無法解析 PDF 檔案（{exc}）")
 
-        combined = "\n".join(pages_text).strip()
+        filtered_pages = _remove_repeated_headers_footers(pages_lines)
+        pages_text = [
+            f"[PDF 第 {idx} 頁]\n" + "\n".join(lines)
+            for idx, lines in enumerate(filtered_pages, start=1)
+            if lines
+        ]
+        combined = "\n\n".join(pages_text).strip()
         if not combined:
             return {
                 "source_type": "pdf",
@@ -172,7 +217,7 @@ def parse_uploaded_file(filename: str, raw_bytes: bytes) -> dict[str, Any]:
             "filename": filename,
             "extracted_text": combined,
             "degraded": used_fallback,
-            "notice": f"已成功解析 PDF 共 {len(pages_text)} 頁文字內容。",
+            "notice": f"已成功解析 PDF 共 {len(pages_lines)} 頁（已自動過濾重複頁首頁尾）。",
         }
 
     if ext in {".jpg", ".jpeg", ".png"}:
@@ -196,24 +241,89 @@ def parse_uploaded_file(filename: str, raw_bytes: bytes) -> dict[str, Any]:
     raise ValueError("不支援的檔案格式，請上傳 .txt、.md、.pdf、.pptx、.docx 或 .jpg / .png 檔案。")
 
 
+def _is_noise_line(line: str) -> bool:
+    if len(line) < 4:
+        return True
+    # 排除學校系所頁尾或純標題雜訊
+    noise_keywords = ("資訊管理系", "Information Management Dept", "國立台灣科技大學", "Truth table", "真值表")
+    if any(k in line for k in noise_keywords):
+        return True
+    # 排除純真值表 F/T 組合與短標籤
+    if re.fullmatch(r"[-–•➢\s]*([TFpq\d\s\^\νv⊕→↔﹁\(\)=+]+|Ex|定義|順序|先|後|名稱)[-–\s]*", line, re.IGNORECASE):
+        return True
+    if re.fullmatch(r"[TF\s]{2,15}", line):
+        return True
+    return False
+
+
 def _split_note_facts(note_text: str) -> list[tuple[str, str]]:
-    lines = [ln.strip() for ln in re.split(r"[\n。！？!?]+", note_text) if ln.strip()]
-    facts: list[tuple[str, str]] = []
-    for idx, raw in enumerate(lines):
-        cleaned = re.sub(r"^[\d\.\-\*\[\]•\s]+", "", raw).strip()
-        if len(cleaned) < 4:
+    # 先移除 [PDF 第 X 頁] / [投影片 X] 標記，避免被當成核心概念
+    normalized = re.sub(r"\[(PDF 第 \d+ 頁|投影片 \d+)\]", "", note_text)
+    raw_lines = [_clean_slide_line(ln) for ln in normalized.splitlines()]
+
+    # 第一輪：將標題與定義行合併、保留有實質解釋的句子
+    meaningful_lines: list[str] = []
+    pending_heading = ""
+    for ln in raw_lines:
+        ln = re.sub(r"^[➢•\-\*\s]+", "", ln).strip()
+        if not ln or _is_noise_line(ln):
             continue
-        sep_match = re.split(r"[：:—–]", cleaned, maxsplit=1)
-        if len(sep_match) == 2 and 2 <= len(sep_match[0].strip()) <= 28 and sep_match[1].strip():
-            concept = sep_match[0].strip()
-            point = sep_match[1].strip()
+
+        # 判斷是否比較像「單純段落標題」（無冒號且不含明顯動詞/定義字眼且較短）
+        has_explainer = bool(re.search(r"[：:=⇨→]|為對錯|只有|結果|充要|充分|必要|等價|確保|透過|控制|必須|使用", ln))
+        if not has_explainer and len(ln) <= 32 and not re.search(r"[。！？]", ln):
+            pending_heading = ln
+            continue
+
+        if pending_heading and "：" not in ln and ":" not in ln and len(ln) <= 45:
+            meaningful_lines.append(f"{pending_heading}：{ln}")
+            pending_heading = ""
         else:
-            words = re.findall(r"[A-Za-z0-9_\-]+|[\u4e00-\u9fff]{2,8}", cleaned)
-            concept = words[0] if words else f"重點 {idx + 1}"
-            point = cleaned
-        facts.append((concept, point))
+            pending_heading = ""
+            meaningful_lines.append(ln)
+
+    if not meaningful_lines and pending_heading:
+        meaningful_lines.append(pending_heading)
+
+    scored_facts: list[tuple[int, str, str]] = []
+    seen_concepts: set[str] = set()
+
+    for idx, line in enumerate(meaningful_lines):
+        # 依句號拆開過長行
+        parts = [p.strip() for p in re.split(r"[。！？!?]+", line) if len(p.strip()) >= 6]
+        for part in parts or [line]:
+            cleaned = re.sub(r"^[\d\.\-\*\[\]•\s]+", "", part).strip()
+            if _is_noise_line(cleaned):
+                continue
+
+            sep_match = re.split(r"[：:—–]", cleaned, maxsplit=1)
+            if len(sep_match) == 2 and 2 <= len(sep_match[0].strip()) <= 34 and len(sep_match[1].strip()) >= 3:
+                concept = sep_match[0].strip()
+                point = sep_match[1].strip()
+                score = 10
+            else:
+                words = re.findall(r"[A-Za-z0-9_\-\(\)→↔⊕\^]+|[\u4e00-\u9fff]{2,10}", cleaned)
+                concept = words[0] if words else f"重點 {idx + 1}"
+                point = cleaned
+                score = 5
+
+            # 若概念與內容完全一樣且太短就跳過（避免「離散數學 | 離散數學」）
+            if concept.lower() == point.lower() and len(point) < 15:
+                continue
+
+            if re.search(r"只有|結果|充分|必要|等價|充要|定義|相反|不同|為真|為假|必須|確保|控制", point):
+                score += 4
+
+            norm_key = concept.lower()
+            if norm_key in seen_concepts:
+                continue
+            seen_concepts.add(norm_key)
+            scored_facts.append((score, concept, point))
+
+    scored_facts.sort(key=lambda x: x[0], reverse=True)
+    facts = [(c, p) for _, c, p in scored_facts]
     if not facts:
-        facts.append(("課程筆記重點", note_text.strip() or "尚未輸入筆記內容"))
+        facts.append(("課程筆記重點", note_text.strip()[:120] or "尚未輸入筆記內容"))
     return facts
 
 
@@ -229,21 +339,21 @@ def generate_structured_summary(note_text: str) -> dict[str, Any]:
 
             client = OpenAI(api_key=api_key)
             prompt = (
-                "請將以下課堂筆記整理為 3 至 5 條「核心概念 + 考點與實驗重點」JSON 陣列，"
+                "請將以下課堂筆記整理為 4 至 7 條「核心概念 + 考點與重點整理」JSON 陣列，"
                 "格式為 {\"rows\": [{\"concept\": \"...\", \"point\": \"...\"}]}，使用繁體中文。\n\n"
-                f"筆記內容：\n{clean_note[:3000]}"
+                f"筆記內容：\n{clean_note[:4000]}"
             )
             resp = client.chat.completions.create(
                 model="gpt-4o-mini",
                 messages=[{"role": "user", "content": prompt}],
                 response_format={"type": "json_object"},
-                max_tokens=700,
+                max_tokens=800,
             )
             parsed = json.loads(resp.choices[0].message.content or "{}")
             rows = parsed.get("rows", [])
             if isinstance(rows, list) and rows:
                 return {
-                    "rows": [{"concept": str(r.get("concept", "重點")), "point": str(r.get("point", ""))} for r in rows[:6]],
+                    "rows": [{"concept": str(r.get("concept", "重點")), "point": str(r.get("point", ""))} for r in rows[:8]],
                     "mode": "openai",
                     "degraded": False,
                     "notice": "已透過 OpenAI 動態生成結構化摘要。",
@@ -252,12 +362,12 @@ def generate_structured_summary(note_text: str) -> dict[str, Any]:
             pass
 
     facts = _split_note_facts(clean_note)
-    rows = [{"concept": c, "point": p} for c, p in facts[:6]]
+    rows = [{"concept": c, "point": p} for c, p in facts[:8]]
     return {
         "rows": rows,
         "mode": "local_smart_parser",
         "degraded": True,
-        "notice": "已使用本地智慧語意解析引擎動態萃取筆記重點（離線降級模式）。",
+        "notice": "已使用本地智慧語意解析引擎動態萃取核心考點（已自動濾除頁首頁尾雜訊）。",
     }
 
 
@@ -275,7 +385,7 @@ def generate_quiz_questions(note_text: str, variant_round: int = 1) -> dict[str,
             prompt = (
                 f"這是第 {variant_round} 輪出題，請從不同切角依據以下筆記產生 3 題不重複的繁體中文單選題，"
                 "每題 4 個選項，回傳 JSON：{\"questions\": [{\"question\": \"...\", \"options\": [\"A\", \"B\", \"C\", \"D\"], \"answer_index\": 0, \"explanation\": \"...\"}]}。\n\n"
-                f"筆記內容：\n{clean_note[:3000]}"
+                f"筆記內容：\n{clean_note[:4000]}"
             )
             resp = client.chat.completions.create(
                 model="gpt-4o-mini",
@@ -297,27 +407,27 @@ def generate_quiz_questions(note_text: str, variant_round: int = 1) -> dict[str,
             pass
 
     facts = _split_note_facts(clean_note)
-    rng = random.Random(f"{clean_note[:80]}::{variant_round}")
+    rng = random.Random(f"{clean_note[:100]}::{variant_round}")
     pool = list(facts)
     while len(pool) < 3:
         pool.extend(facts)
 
-    offset = (max(1, variant_round) - 1) % len(pool)
+    offset = ((max(1, variant_round) - 1) * 2) % len(pool)
     rotated = pool[offset:] + pool[:offset]
     selected = rotated[:3]
 
     distractors_bank = [
-        "僅依賴前端介面隱藏元素，不需要任何伺服器端驗證",
-        "將所有使用者密碼與 API 金鑰直接明碼寫入前端原始碼",
-        "跳過測試與審查流程，直接將未驗證程式碼強制覆寫進主分支",
-        "完全忽略使用者的實際操作延遲與錯誤率指標變化",
-        "僅適用於單機靜態文件，無法支援動態資料儲存與權限控制",
+        "無論輸入條件為何，結果永遠固定為 False（假）",
+        "僅需前端隱藏顯示，完全不需要對應規則或驗證條件",
+        "兩個陳述必須同時為假，整體結果才會成立",
+        "該條件與前項完全獨立，彼此之間沒有任何邏輯關聯",
+        "此概念僅適用於單一數值運算，無法套用於命題判斷",
     ]
 
     templates_by_round = [
-        lambda c, p: f"根據筆記內容，關於「{c}」的敘述何者最正確？",
-        lambda c, p: f"在實作與複習「{c}」時，下列哪一項說明符合筆記重點？",
-        lambda c, p: f"若考題聚焦於筆記提到的「{c}」，下列何者為正確核心概念？",
+        lambda c, p: f"根據筆記內容，關於「{c}」的說明何者最正確？",
+        lambda c, p: f"複習「{c}」的定義與規則時，下列哪一項符合課程重點？",
+        lambda c, p: f"在判別「{c}」相關題型時，下列何者為正確敘述？",
         lambda c, p: f"（進階變體 #{variant_round}）針對筆記中的「{c}」，下列理解何者無誤？",
     ]
 
@@ -361,7 +471,7 @@ def generate_quiz_questions(note_text: str, variant_round: int = 1) -> dict[str,
 
 
 def answer_highlighted_text(selected_text: str, full_note: str, user_question: str = "") -> dict[str, Any]:
-    snippet = selected_text.strip()
+    snippet = _clean_slide_line(selected_text)
     if not snippet:
         raise ValueError("請先反白選取一段文字。")
 
@@ -389,13 +499,14 @@ def answer_highlighted_text(selected_text: str, full_note: str, user_question: s
         except Exception:
             pass
 
-    keywords = re.findall(r"[A-Za-z0-9_\-]+|[\u4e00-\u9fff]{2,6}", snippet)
+    facts = _split_note_facts(full_note)
+    keywords = re.findall(r"[A-Za-z0-9_\-→↔⊕\^]+|[\u4e00-\u9fff]{2,6}", snippet)
     top_kw = "、".join(dict.fromkeys(keywords[:4])) or "核心觀念"
-    related = [ln.strip() for ln in re.split(r"[\n。]+", full_note) if ln.strip() and any(k in ln for k in keywords[:2])]
-    context_hint = related[0][:90] if related else "建議搭配前後段落一起對照記憶。"
+    matched = [f"{c}：{p}" for c, p in facts if any(k in c or k in p for k in keywords[:2])]
+    context_hint = matched[0] if matched else "建議對照該頁投影片的定義與例子一起複習。"
     answer = (
         f"針對你反白的「{snippet[:45]}{'...' if len(snippet) > 45 else ''}」（關鍵詞：{top_kw}）：\n"
-        f"這段文字主要在說明該機制或概念的實務運作與核心要求（你的提問：{question}）。\n"
-        f"複習連結：{context_hint}"
+        f"這段重點主要說明「{top_kw}」的定義與判斷條件（你的提問：{question}）。\n"
+        f"相關考點連結：{context_hint}"
     )
     return {"answer": answer, "mode": "local_smart_parser", "degraded": True}
