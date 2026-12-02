@@ -28,6 +28,28 @@ def _setup_isolated_env(monkeypatch, tmp_path, quiz_on=True, summary_on=True):
     monkeypatch.setattr(main, "FLAGS_PATH", flags_file)
 
 
+def _build_minimal_pdf(text: str) -> bytes:
+    stream = f"BT /F1 12 Tf 72 720 Td ({text}) Tj ET".encode("latin-1")
+    objs = [
+        b"1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n",
+        b"2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n",
+        b"3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >> endobj\n",
+        f"4 0 obj << /Length {len(stream)} >> stream\n".encode("latin-1") + stream + b"\nendstream endobj\n",
+        b"5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n",
+    ]
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = [0]
+    for obj in objs:
+        offsets.append(len(out))
+        out.extend(obj)
+    xref_pos = len(out)
+    out.extend(f"xref\n0 {len(offsets)}\n0000000000 65535 f \n".encode("latin-1"))
+    for off in offsets[1:]:
+        out.extend(f"{off:010d} 00000 n \n".encode("latin-1"))
+    out.extend(f"trailer << /Size {len(offsets)} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF".encode("latin-1"))
+    return bytes(out)
+
+
 def test_parse_pptx_docx_and_jpg(monkeypatch, tmp_path):
     _setup_isolated_env(monkeypatch, tmp_path)
 
@@ -73,6 +95,19 @@ def test_parse_pptx_docx_and_jpg(monkeypatch, tmp_path):
     )
     assert res_jpg.status_code == 200
     assert res_jpg.json()["source_type"] == "jpg"
+
+
+def test_parse_pdf(monkeypatch, tmp_path):
+    _setup_isolated_env(monkeypatch, tmp_path)
+    pdf_bytes = _build_minimal_pdf("NotePilot PDF Test")
+    res = client.post(
+        "/api/notes/parse-file",
+        headers=AUTH_HEADERS,
+        json={"filename": "slides.pdf", "content_base64": base64.b64encode(pdf_bytes).decode()},
+    )
+    assert res.status_code == 200
+    assert res.json()["source_type"] == "pdf"
+    assert "NotePilot PDF Test" in res.json()["extracted_text"]
 
 
 def test_dynamic_summary_and_quiz_regeneration(monkeypatch, tmp_path):
