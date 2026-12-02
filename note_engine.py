@@ -134,6 +134,47 @@ def parse_uploaded_file(filename: str, raw_bytes: bytes) -> dict[str, Any]:
         except Exception as exc:
             raise ValueError(f"無法解析 DOCX 檔案（{exc}）")
 
+    if ext == ".pdf":
+        pages_text: list[str] = []
+        used_fallback = False
+        try:
+            from pypdf import PdfReader
+
+            reader = PdfReader(io.BytesIO(raw_bytes))
+            for idx, page in enumerate(reader.pages, start=1):
+                txt = (page.extract_text() or "").strip()
+                if txt:
+                    pages_text.append(f"[PDF 第 {idx} 頁] {txt}")
+        except ImportError:
+            used_fallback = True
+            raw_text = raw_bytes.decode("latin-1", errors="ignore")
+            chunks = re.findall(r"\(([^()]{2,200})\)\s*Tj", raw_text)
+            if chunks:
+                pages_text.append("[PDF 第 1 頁] " + " ".join(chunks))
+        except Exception as exc:
+            raise ValueError(f"無法解析 PDF 檔案（{exc}）")
+
+        combined = "\n".join(pages_text).strip()
+        if not combined:
+            return {
+                "source_type": "pdf",
+                "filename": filename,
+                "extracted_text": (
+                    f"【PDF 檔案：{filename}】\n"
+                    "提示：未偵測到可直接擷取的內嵌文字（可能是純掃描圖片型 PDF），"
+                    "請直接於下方補上重點文字。"
+                ),
+                "degraded": True,
+                "notice": f"已讀取 {filename}，但未偵測到內嵌文字（已切換降級提示模式）。",
+            }
+        return {
+            "source_type": "pdf",
+            "filename": filename,
+            "extracted_text": combined,
+            "degraded": used_fallback,
+            "notice": f"已成功解析 PDF 共 {len(pages_text)} 頁文字內容。",
+        }
+
     if ext in {".jpg", ".jpeg", ".png"}:
         dims = _extract_image_dimensions(raw_bytes, ext)
         size_kb = max(1, round(len(raw_bytes) / 1024))
@@ -152,7 +193,7 @@ def parse_uploaded_file(filename: str, raw_bytes: bytes) -> dict[str, Any]:
             "notice": notice,
         }
 
-    raise ValueError("不支援的檔案格式，請上傳 .txt、.md、.pptx、.docx 或 .jpg / .png 檔案。")
+    raise ValueError("不支援的檔案格式，請上傳 .txt、.md、.pdf、.pptx、.docx 或 .jpg / .png 檔案。")
 
 
 def _split_note_facts(note_text: str) -> list[tuple[str, str]]:
@@ -215,7 +256,7 @@ def generate_structured_summary(note_text: str) -> dict[str, Any]:
     return {
         "rows": rows,
         "mode": "local_smart_parser",
-        "degraded": True if not api_key else True,
+        "degraded": True,
         "notice": "已使用本地智慧語意解析引擎動態萃取筆記重點（離線降級模式）。",
     }
 
@@ -261,7 +302,6 @@ def generate_quiz_questions(note_text: str, variant_round: int = 1) -> dict[str,
     while len(pool) < 3:
         pool.extend(facts)
 
-    # 依輪次偏移與隨機打散，確保重按產生不同題目與出題角度
     offset = (max(1, variant_round) - 1) % len(pool)
     rotated = pool[offset:] + pool[:offset]
     selected = rotated[:3]
