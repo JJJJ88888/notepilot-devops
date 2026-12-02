@@ -1,0 +1,146 @@
+import base64
+import io
+import json
+import zipfile
+
+from fastapi.testclient import TestClient
+
+import main
+import storage
+
+client = TestClient(main.app)
+AUTH_HEADERS = {"X-User-Id": "student-01", "X-User-Role": "student"}
+
+
+def _setup_isolated_env(monkeypatch, tmp_path, quiz_on=True, summary_on=True):
+    db_file = tmp_path / "test_notepilot.db"
+    flags_file = tmp_path / "flags.json"
+    flags_file.write_text(
+        json.dumps(
+            {
+                "ai_quiz_generator": {"enabled": quiz_on, "rollout": 100},
+                "ai_structured_summary_v2": {"enabled": summary_on, "rollout": 100},
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(storage, "DB_PATH", db_file)
+    monkeypatch.setattr(main, "FLAGS_PATH", flags_file)
+
+
+def test_parse_pptx_docx_and_jpg(monkeypatch, tmp_path):
+    _setup_isolated_env(monkeypatch, tmp_path)
+
+    # 1. PPTX
+    pptx_buf = io.BytesIO()
+    with zipfile.ZipFile(pptx_buf, "w") as zf:
+        zf.writestr(
+            "ppt/slides/slide1.xml",
+            '<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
+            'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+            "<p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>DevSecOps Slide 1</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>",
+        )
+    res_ppt = client.post(
+        "/api/notes/parse-file",
+        headers=AUTH_HEADERS,
+        json={"filename": "lecture.pptx", "content_base64": base64.b64encode(pptx_buf.getvalue()).decode()},
+    )
+    assert res_ppt.status_code == 200
+    assert "DevSecOps Slide 1" in res_ppt.json()["extracted_text"]
+
+    # 2. DOCX
+    docx_buf = io.BytesIO()
+    with zipfile.ZipFile(docx_buf, "w") as zf:
+        zf.writestr(
+            "word/document.xml",
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            "<w:body><w:p><w:r><w:t>Feature Toggle Word Note</w:t></w:r></w:p></w:body></w:document>",
+        )
+    res_doc = client.post(
+        "/api/notes/parse-file",
+        headers=AUTH_HEADERS,
+        json={"filename": "notes.docx", "content_base64": base64.b64encode(docx_buf.getvalue()).decode()},
+    )
+    assert res_doc.status_code == 200
+    assert "Feature Toggle Word Note" in res_doc.json()["extracted_text"]
+
+    # 3. JPG 降級模式
+    fake_jpg = b"\xff\xd8\xff\xe0\x00\x10JFIF"
+    res_jpg = client.post(
+        "/api/notes/parse-file",
+        headers=AUTH_HEADERS,
+        json={"filename": "whiteboard.jpg", "content_base64": base64.b64encode(fake_jpg).decode()},
+    )
+    assert res_jpg.status_code == 200
+    assert res_jpg.json()["source_type"] == "jpg"
+
+
+def test_dynamic_summary_and_quiz_regeneration(monkeypatch, tmp_path):
+    _setup_isolated_env(monkeypatch, tmp_path, quiz_on=True, summary_on=True)
+    sample_note = (
+        "CI 持續整合：每次 PR 自動驗證語法與測試。\n"
+        "最小權限：伺服器端強制檢查 401 與 403。\n"
+        "HDD 假設驅動：以成功指標與護欄指標評估。"
+    )
+
+    sum_res = client.post("/api/notes/summary-v2", headers=AUTH_HEADERS, json={"note_text": sample_note})
+    assert sum_res.status_code == 200
+    assert len(sum_res.json()["rows"]) >= 3
+
+    q1 = client.post("/api/notes/quiz", headers=AUTH_HEADERS, json={"note_text": sample_note, "round": 1})
+    q2 = client.post("/api/notes/quiz", headers=AUTH_HEADERS, json={"note_text": sample_note, "round": 2})
+    assert q1.status_code == 200 and q2.status_code == 200
+    assert len(q1.json()["questions"]) == 3
+    assert q1.json()["questions"][0]["question"] != q2.json()["questions"][0]["question"]
+
+
+def test_folders_notes_quiz_bank_and_highlight_ai(monkeypatch, tmp_path):
+    _setup_isolated_env(monkeypatch, tmp_path)
+
+    f_res = client.post("/api/folders", headers=AUTH_HEADERS, json={"name": "期末衝刺"})
+    assert f_res.status_code == 200
+
+    n_res = client.post(
+        "/api/notes",
+        headers=AUTH_HEADERS,
+        json={
+            "title": "Week 12 筆記",
+            "raw_text": "SQLite 輕量儲存與反白問 AI 測試",
+            "source_type": "text",
+            "summary_rows": [{"concept": "SQLite", "point": "單檔儲存"}],
+            "folder_name": "期末衝刺",
+        },
+    )
+    assert n_res.status_code == 200
+    notes = client.get("/api/notes?folder_name=期末衝刺", headers=AUTH_HEADERS).json()["notes"]
+    assert len(notes) == 1
+
+    ask_res = client.post(
+        "/api/ai/ask-selection",
+        headers=AUTH_HEADERS,
+        json={"selected_text": "SQLite 輕量儲存", "full_note": "SQLite 輕量儲存與反白問 AI 測試"},
+    )
+    assert ask_res.status_code == 200
+    assert "SQLite" in ask_res.json()["answer"]
+
+    qb_res = client.post(
+        "/api/quiz-bank",
+        headers=AUTH_HEADERS,
+        json={
+            "note_title": "Week 12 筆記",
+            "questions": [{"question": "Q1", "options": ["A", "B", "C", "D"], "answer_index": 0, "explanation": "ok"}],
+        },
+    )
+    assert qb_res.status_code == 200
+    assert qb_res.json()["added_count"] == 1
+    assert len(client.get("/api/quiz-bank", headers=AUTH_HEADERS).json()["items"]) == 1
+
+
+def test_flag_off_blocks_and_logs_telemetry(monkeypatch, tmp_path):
+    _setup_isolated_env(monkeypatch, tmp_path, quiz_on=False, summary_on=False)
+    blocked = client.post("/api/notes/quiz", headers=AUTH_HEADERS, json={"note_text": "test", "round": 1})
+    assert blocked.status_code == 403
+
+    tel = client.get("/api/telemetry/summary").json()
+    assert tel["quiz_clicks"] == 1
+    assert tel["variants"]["OFF"]["blocked_403_count"] == 1
