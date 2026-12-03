@@ -3,9 +3,9 @@ import hashlib
 import json
 import time
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
-from fastapi import Body, FastAPI, Header, HTTPException, Request, status
+from fastapi import Body, Depends, FastAPI, Header, HTTPException, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
@@ -16,6 +16,9 @@ import storage
 app = FastAPI(title="NotePilot - Full Learning & Telemetry App")
 templates = Jinja2Templates(directory="templates")
 FLAGS_PATH = Path("flags.json")
+
+ALLOWED_ROLES = {"student", "admin"}
+ADMIN_ONLY_ROLES = {"admin"}
 
 DEFAULT_FLAGS = {
     "ai_quiz_generator": {"enabled": True, "rollout": 100},
@@ -79,21 +82,66 @@ def is_on(flag: str, user_id: str) -> bool:
     return bucket < cfg.get("rollout", 100)
 
 
+def get_current_user(
+    x_user_id: Optional[str] = Header(default=None),
+) -> str:
+    """AuthN：未提供有效使用者身分時回傳 401。"""
+    if not x_user_id or not x_user_id.strip():
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Missing user identity (X-User-Id). 請先登入或提供身分標頭。",
+        )
+    return x_user_id.strip()
+
+
+def require_roles(allowed_roles: set[str]) -> Callable[..., tuple[str, str]]:
+    """AuthZ (RBAC)：驗證角色權限，不足時回傳 403。"""
+
+    def _dependency(
+        user_id: str = Depends(get_current_user),
+        x_user_role: Optional[str] = Header(default=None),
+    ) -> tuple[str, str]:
+        role = (x_user_role or "").strip().lower()
+        if role not in allowed_roles:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Forbidden: role '{x_user_role or 'none'}' does not have permission.",
+            )
+        return user_id, role
+
+    return _dependency
+
+
+def require_flag(flag_name: str) -> Callable[..., str]:
+    """Feature Toggle 守衛：檢查 is_on(flag, user_id)，關閉時回傳 403。"""
+
+    def _dependency(
+        auth_ctx: tuple[str, str] = Depends(require_roles(ALLOWED_ROLES)),
+    ) -> str:
+        user_id, _ = auth_ctx
+        if not is_on(flag_name, user_id):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Blocked by server: '{flag_name}' is currently OFF.",
+            )
+        return user_id
+
+    return _dependency
+
+
 def verify_user(
     x_user_id: Optional[str],
     x_user_role: Optional[str],
 ) -> str:
-    if not x_user_id:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Missing user identity (X-User-Id). 請先切換為已登入身分。",
-        )
-    if x_user_role not in {"student", "admin"}:
+    """保留相容函式，供既有呼叫端或測試直接調用。"""
+    uid = get_current_user(x_user_id)
+    role = (x_user_role or "").strip().lower()
+    if role not in ALLOWED_ROLES:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"Forbidden: role '{x_user_role or 'none'}' does not have permission.",
         )
-    return x_user_id
+    return uid
 
 
 def verify_access_and_flag(
@@ -101,6 +149,7 @@ def verify_access_and_flag(
     x_user_id: Optional[str],
     x_user_role: Optional[str],
 ) -> str:
+    """保留相容函式：先驗證身分與角色，再檢查 is_on(flag_name, user_id)。"""
     user_id = verify_user(x_user_id, x_user_role)
     if not is_on(flag_name, user_id):
         raise HTTPException(
@@ -143,7 +192,9 @@ def quick_toggle(
     flag_name: str,
     user_id: str = "student-01",
     role: str = "student",
+    auth_ctx: tuple[str, str] = Depends(require_roles(ALLOWED_ROLES)),
 ):
+    _ = auth_ctx
     flags = load_flags()
     if flag_name not in flags:
         raise HTTPException(status_code=404, detail="Flag not found")
@@ -155,11 +206,10 @@ def quick_toggle(
 @app.post("/api/notes/parse-file")
 def parse_file_endpoint(
     payload: ParseFileRequest,
-    x_user_id: Optional[str] = Header(default=None),
-    x_user_role: Optional[str] = Header(default=None),
+    uid: str = Depends(require_roles(ALLOWED_ROLES)),
 ):
+    actual_uid = uid[0] if isinstance(uid, tuple) else uid
     t0 = time.perf_counter()
-    uid = verify_user(x_user_id, x_user_role)
     try:
         raw_bytes = base64.b64decode(payload.content_base64)
         result = note_engine.parse_uploaded_file(payload.filename, raw_bytes)
@@ -170,10 +220,10 @@ def parse_file_endpoint(
 
     latency = (time.perf_counter() - t0) * 1000
     storage.log_telemetry(
-        uid,
+        actual_uid,
         "file_parse",
-        is_on("ai_quiz_generator", uid),
-        is_on("ai_structured_summary_v2", uid),
+        is_on("ai_quiz_generator", actual_uid),
+        is_on("ai_structured_summary_v2", actual_uid),
         latency,
         200,
         result["source_type"],
@@ -183,10 +233,8 @@ def parse_file_endpoint(
 
 @app.get("/api/notes/summary-v2")
 def get_structured_summary_legacy(
-    x_user_id: Optional[str] = Header(default=None),
-    x_user_role: Optional[str] = Header(default=None),
+    verified_user: str = Depends(require_flag("ai_structured_summary_v2")),
 ):
-    verified_user = verify_access_and_flag("ai_structured_summary_v2", x_user_id, x_user_role)
     return {
         "status": "ok",
         "user_id": verified_user,
@@ -269,11 +317,10 @@ def generate_quiz(
 @app.post("/api/ai/ask-selection")
 def ask_ai_on_selection(
     payload: HighlightAskRequest,
-    x_user_id: Optional[str] = Header(default=None),
-    x_user_role: Optional[str] = Header(default=None),
+    auth_ctx: tuple[str, str] = Depends(require_roles(ALLOWED_ROLES)),
 ):
+    uid, _ = auth_ctx
     t0 = time.perf_counter()
-    uid = verify_user(x_user_id, x_user_role)
     try:
         result = note_engine.answer_highlighted_text(payload.selected_text, payload.full_note, payload.question)
     except ValueError as exc:
@@ -292,21 +339,17 @@ def ask_ai_on_selection(
 
 
 @app.get("/api/folders")
-def api_list_folders(
-    x_user_id: Optional[str] = Header(default=None),
-    x_user_role: Optional[str] = Header(default=None),
-):
-    uid = verify_user(x_user_id, x_user_role)
+def api_list_folders(auth_ctx: tuple[str, str] = Depends(require_roles(ALLOWED_ROLES))):
+    uid, _ = auth_ctx
     return {"folders": storage.list_folders(uid)}
 
 
 @app.post("/api/folders")
 def api_create_folder(
     payload: FolderCreateRequest,
-    x_user_id: Optional[str] = Header(default=None),
-    x_user_role: Optional[str] = Header(default=None),
+    auth_ctx: tuple[str, str] = Depends(require_roles(ALLOWED_ROLES)),
 ):
-    uid = verify_user(x_user_id, x_user_role)
+    uid, _ = auth_ctx
     if not payload.name.strip():
         raise HTTPException(status_code=400, detail="資料夾名稱不可為空。")
     folder = storage.create_folder(uid, payload.name)
@@ -316,20 +359,18 @@ def api_create_folder(
 @app.get("/api/notes")
 def api_list_notes(
     folder_name: Optional[str] = None,
-    x_user_id: Optional[str] = Header(default=None),
-    x_user_role: Optional[str] = Header(default=None),
+    auth_ctx: tuple[str, str] = Depends(require_roles(ALLOWED_ROLES)),
 ):
-    uid = verify_user(x_user_id, x_user_role)
+    uid, _ = auth_ctx
     return {"notes": storage.list_notes(uid, folder_name)}
 
 
 @app.post("/api/notes")
 def api_save_note(
     payload: SaveNoteRequest,
-    x_user_id: Optional[str] = Header(default=None),
-    x_user_role: Optional[str] = Header(default=None),
+    auth_ctx: tuple[str, str] = Depends(require_roles(ALLOWED_ROLES)),
 ):
-    uid = verify_user(x_user_id, x_user_role)
+    uid, _ = auth_ctx
     if not payload.raw_text.strip():
         raise HTTPException(status_code=400, detail="筆記內容不可為空。")
     note = storage.save_note(
@@ -346,10 +387,9 @@ def api_save_note(
 @app.delete("/api/notes/{note_id}")
 def api_delete_note(
     note_id: int,
-    x_user_id: Optional[str] = Header(default=None),
-    x_user_role: Optional[str] = Header(default=None),
+    auth_ctx: tuple[str, str] = Depends(require_roles(ALLOWED_ROLES)),
 ):
-    uid = verify_user(x_user_id, x_user_role)
+    uid, _ = auth_ctx
     deleted = storage.delete_note(uid, note_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="找不到該筆記或無權刪除。")
@@ -357,21 +397,17 @@ def api_delete_note(
 
 
 @app.get("/api/quiz-bank")
-def api_list_quiz_bank(
-    x_user_id: Optional[str] = Header(default=None),
-    x_user_role: Optional[str] = Header(default=None),
-):
-    uid = verify_user(x_user_id, x_user_role)
+def api_list_quiz_bank(auth_ctx: tuple[str, str] = Depends(require_roles(ALLOWED_ROLES))):
+    uid, _ = auth_ctx
     return {"items": storage.list_quiz_bank(uid)}
 
 
 @app.post("/api/quiz-bank")
 def api_add_quiz_bank(
     payload: AddQuizBankRequest,
-    x_user_id: Optional[str] = Header(default=None),
-    x_user_role: Optional[str] = Header(default=None),
+    auth_ctx: tuple[str, str] = Depends(require_roles(ALLOWED_ROLES)),
 ):
-    uid = verify_user(x_user_id, x_user_role)
+    uid, _ = auth_ctx
     if not payload.questions:
         raise HTTPException(status_code=400, detail="沒有可加入題庫的題目。")
     added = storage.add_quiz_items(uid, payload.note_title, payload.questions)
@@ -381,10 +417,9 @@ def api_add_quiz_bank(
 @app.delete("/api/quiz-bank/{item_id}")
 def api_delete_quiz_item(
     item_id: int,
-    x_user_id: Optional[str] = Header(default=None),
-    x_user_role: Optional[str] = Header(default=None),
+    auth_ctx: tuple[str, str] = Depends(require_roles(ALLOWED_ROLES)),
 ):
-    uid = verify_user(x_user_id, x_user_role)
+    uid, _ = auth_ctx
     deleted = storage.delete_quiz_item(uid, item_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="找不到該題目。")
@@ -392,5 +427,6 @@ def api_delete_quiz_item(
 
 
 @app.get("/api/telemetry/summary")
-def api_telemetry_summary():
+def api_telemetry_summary(auth_ctx: tuple[str, str] = Depends(require_roles(ALLOWED_ROLES))):
+    _ = auth_ctx
     return storage.get_telemetry_summary()
