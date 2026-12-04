@@ -430,3 +430,97 @@ def api_delete_quiz_item(
 def api_telemetry_summary(auth_ctx: tuple[str, str] = Depends(require_roles(ALLOWED_ROLES))):
     _ = auth_ctx
     return storage.get_telemetry_summary()
+
+##個人化知識圖譜
+@app.post("/api/knowledge-graph")
+def generate_knowledge_graph_api(
+    payload: Optional[NoteTextRequest] = Body(default=None),
+    auth_ctx: tuple[str, str] = Depends(require_roles(ALLOWED_ROLES)),
+):
+    uid, _ = auth_ctx
+    t0 = time.perf_counter()
+    note_text = (payload.note_text if payload else "").strip()
+    saved_notes = storage.list_notes(uid)
+
+    # 彙整當前輸入筆記與個人已收藏筆記的概念
+    raw_lines = [line.strip() for line in note_text.splitlines() if line.strip()]
+    for sn in saved_notes[:5]:
+        title = (sn.get("title") or "").strip()
+        if title:
+            raw_lines.append(f"{title}：{sn.get('raw_text', '')[:60]}")
+
+    nodes = []
+    edges = []
+    seen_concepts = set()
+
+    for idx, line in enumerate(raw_lines[:8]):
+        if "：" in line:
+            concept, desc = line.split("：", 1)
+        elif ":" in line:
+            concept, desc = line.split(":", 1)
+        else:
+            concept, desc = line[:14], line
+        concept = concept.strip()[:20]
+        if not concept or concept in seen_concepts:
+            continue
+        seen_concepts.add(concept)
+        mastery = max(35, min(95, 85 - idx * 9))
+        nodes.append({
+            "id": f"node-{len(nodes) + 1}",
+            "label": concept,
+            "detail": desc.strip()[:80] or "核心觀念節點",
+            "mastery": mastery,
+            "category": "當前筆記" if idx < len(note_text.splitlines()) else "歷史收藏",
+        })
+
+    if not nodes:
+        nodes = [
+            {"id": "node-1", "label": "持續整合 (CI)", "detail": "PR 自動檢查語法與測試", "mastery": 80, "category": "核心基礎"},
+            {"id": "node-2", "label": "最小權限原則", "detail": "後端強制驗證 401 與 403", "mastery": 65, "category": "安全防護"},
+            {"id": "node-3", "label": "Feature Toggle", "detail": "控制 ON/OFF 與灰度比例", "mastery": 50, "category": "實驗發布"},
+        ]
+
+    # 建立觀念關聯邊（中心主題串聯與相鄰概念延伸）
+    for i in range(len(nodes) - 1):
+        edges.append({
+            "source": nodes[i]["id"],
+            "target": nodes[i + 1]["id"],
+            "relation": "延伸應用" if i % 2 == 0 else "前置依賴",
+        })
+    if len(nodes) >= 3:
+        edges.append({
+            "source": nodes[0]["id"],
+            "target": nodes[-1]["id"],
+            "relation": "架構閉環",
+        })
+
+    # 依熟練度低到高產生個人化推薦複習排程
+    sorted_for_review = sorted(nodes, key=lambda x: x["mastery"])
+    review_intervals = ["今天（優先複習）", "1 天後（間隔強化）", "3 天後（定期回顧）", "7 天後（長期記憶）"]
+    review_schedule = []
+    for idx, item in enumerate(sorted_for_review[:4]):
+        review_schedule.append({
+            "concept": item["label"],
+            "mastery": item["mastery"],
+            "when": review_intervals[idx % len(review_intervals)],
+            "action": f"複習「{item['label']}」並完成 1 題關聯測驗",
+        })
+
+    latency = (time.perf_counter() - t0) * 1000
+    storage.log_telemetry(
+        uid,
+        "knowledge_graph_generate",
+        is_on("ai_quiz_generator", uid),
+        is_on("ai_structured_summary_v2", uid),
+        latency,
+        200,
+        f"nodes={len(nodes)}",
+    )
+    return {
+        "status": "ok",
+        "user_id": uid,
+        "latency_ms": round(latency, 1),
+        "nodes": nodes,
+        "edges": edges,
+        "review_schedule": review_schedule,
+    }

@@ -125,6 +125,10 @@
         class="px-4 py-2 rounded-xl text-sm font-bold transition cursor-pointer bg-white text-slate-600 border border-slate-200 hover:bg-slate-100">
         🎯 題庫刷題介面
       </button>
+      <button id="tab-btn-kg" type="button" onclick="switchTab('kg')"
+        class="px-4 py-2 rounded-xl text-sm font-bold transition cursor-pointer bg-white text-slate-600 border border-slate-200 hover:bg-slate-100">
+        🧠 個人化知識圖譜
+      </button>
     </div>
 
     <!-- ==================== TAB 1: 學習介面 ==================== -->
@@ -322,6 +326,48 @@
       <div id="quiz-bank-container" class="space-y-4"></div>
     </section>
 
+    <!-- ==================== TAB 4: 個人化知識圖譜 ==================== -->
+    <section id="tab-kg" class="hidden grid grid-cols-1 lg:grid-cols-12 gap-6">
+      <!-- 左側：SVG 觀念關聯圖畫布 -->
+      <div class="lg:col-span-8 bg-white border border-slate-200 rounded-2xl p-5 shadow-xs space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+          <div>
+            <h2 class="text-base font-bold text-slate-900">🧠 個人化知識圖譜（觀念關聯視覺化）</h2>
+            <p class="text-xs text-slate-500">結合當前筆記與個人收藏資料夾，自動萃取核心節點與觀念依賴關係</p>
+          </div>
+          <button id="btn-gen-kg" type="button" onclick="generateKnowledgeGraph()"
+            class="px-4 py-2 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-700 hover:to-violet-700 text-white text-xs font-bold shadow-xs transition cursor-pointer">
+            ✨ 生成知識圖譜
+          </button>
+        </div>
+
+        <div id="kg-alert-box" class="hidden"></div>
+
+        <div class="rounded-2xl border border-slate-200 bg-slate-50/70 p-3 overflow-x-auto">
+          <svg id="kg-svg-canvas" viewBox="0 0 680 340" class="w-full h-72 sm:h-80 bg-white rounded-xl border border-slate-100">
+            <text x="340" y="170" text-anchor="middle" fill="#94a3b8" font-size="13">
+              點擊右上角「✨ 生成知識圖譜」，依據筆記與收藏自動建立觀念關聯圖
+            </text>
+          </svg>
+        </div>
+
+        <div id="kg-node-detail" class="rounded-xl bg-indigo-50/60 border border-indigo-100 p-3 text-xs text-slate-700">
+          💡 點擊圖譜中的任一觀念節點，可查看詳細考點說明與目前熟練度。
+        </div>
+      </div>
+
+      <!-- 右側：個人化推薦複習排程 -->
+      <div class="lg:col-span-4 bg-white border border-slate-200 rounded-2xl p-5 shadow-xs space-y-4">
+        <div>
+          <h2 class="text-base font-bold text-slate-900">📅 推薦複習排程</h2>
+          <p class="text-xs text-slate-500">依概念熟練度與間隔重複原則自動排序</p>
+        </div>
+        <div id="kg-review-list" class="space-y-2.5">
+          <p class="text-xs text-slate-400 py-6 text-center">生成知識圖譜後，將自動產生個人化複習建議。</p>
+        </div>
+      </div>
+    </section>
+
     <!-- ==================== W3 TELEMETRY 實驗數據儀表板 ==================== -->
     <section class="bg-white border border-slate-200 rounded-2xl p-5 shadow-xs space-y-4">
       <div class="flex flex-wrap items-center justify-between gap-2">
@@ -409,7 +455,7 @@
     }
 
     function switchTab(tab) {
-      ["learn", "folders", "quizbank"].forEach(t => {
+      ["learn", "folders", "quizbank", "kg"].forEach(t => {
         document.getElementById(`tab-${t}`).classList.toggle("hidden", t !== tab);
         const btn = document.getElementById(`tab-btn-${t}`);
         btn.className = t === tab
@@ -418,6 +464,7 @@
       });
       if (tab === "folders") loadFoldersAndNotes();
       if (tab === "quizbank") loadQuizBank();
+      if (tab === "kg") generateKnowledgeGraph();
     }
 
     async function handleFileUpload(event) {
@@ -834,8 +881,97 @@
       }
     }
 
+    async function generateKnowledgeGraph() {
+      const alertBox = document.getElementById("kg-alert-box");
+      const svg = document.getElementById("kg-svg-canvas");
+      const reviewList = document.getElementById("kg-review-list");
+      const noteText = document.getElementById("raw-note-input").value.trim();
+      alertBox.classList.add("hidden");
+
+      const res = await fetch("/api/knowledge-graph", {
+        method: "POST",
+        headers: buildAuthHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ note_text: noteText }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        alertBox.innerHTML = renderErrorAlert(res.status, data.detail || "請先切換為 Student 或 Admin 身分以使用知識圖譜。");
+        alertBox.classList.remove("hidden");
+        svg.innerHTML = `<text x="340" y="170" text-anchor="middle" fill="#e11d48" font-size="13">權限驗證未通過（HTTP ${res.status}）</text>`;
+        reviewList.innerHTML = "";
+        return;
+      }
+
+      const nodes = data.nodes || [];
+      const edges = data.edges || [];
+      const cx = 340, cy = 170, rx = 225, ry = 115;
+      const posMap = {};
+
+      nodes.forEach((n, i) => {
+        if (i === 0) {
+          posMap[n.id] = { x: cx, y: cy };
+        } else {
+          const angle = ((i - 1) / Math.max(1, nodes.length - 1)) * Math.PI * 2 - Math.PI / 2;
+          posMap[n.id] = {
+            x: Math.round(cx + rx * Math.cos(angle)),
+            y: Math.round(cy + ry * Math.sin(angle)),
+          };
+        }
+      });
+
+      const edgesSvg = edges.map(e => {
+        const s = posMap[e.source], t = posMap[e.target];
+        if (!s || !t) return "";
+        const mx = Math.round((s.x + t.x) / 2);
+        const my = Math.round((s.y + t.y) / 2);
+        return `
+          <line x1="${s.x}" y1="${s.y}" x2="${t.x}" y2="${t.y}" stroke="#cbd5e1" stroke-width="2" />
+          <rect x="${mx - 26}" y="${my - 9}" width="52" height="16" rx="6" fill="#f8fafc" stroke="#e2e8f0" />
+          <text x="${mx}" y="${my + 3}" text-anchor="middle" fill="#64748b" font-size="9">${escapeHtml(e.relation)}</text>
+        `;
+      }).join("");
+
+      const nodesSvg = nodes.map((n, i) => {
+        const p = posMap[n.id];
+        const fill = i === 0 ? "#4f46e5" : (n.mastery >= 70 ? "#059669" : "#d97706");
+        return `
+          <g class="cursor-pointer" onclick='showKgNodeDetail(${JSON.stringify(n)})'>
+            <rect x="${p.x - 68}" y="${p.y - 22}" width="136" height="44" rx="12" fill="${fill}" />
+            <text x="${p.x}" y="${p.y - 2}" text-anchor="middle" fill="#ffffff" font-size="11" font-weight="bold">${escapeHtml(n.label)}</text>
+            <text x="${p.x}" y="${p.y + 13}" text-anchor="middle" fill="#e0e7ff" font-size="9">熟練度 ${n.mastery}% · ${escapeHtml(n.category)}</text>
+          </g>
+        `;
+      }).join("");
+
+      svg.innerHTML = edgesSvg + nodesSvg;
+
+      const schedule = data.review_schedule || [];
+      reviewList.innerHTML = schedule.map(item => `
+        <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-1">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-xs font-bold text-slate-900">${escapeHtml(item.concept)}</span>
+            <span class="px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-700 text-[10px] font-bold">${escapeHtml(item.when)}</span>
+          </div>
+          <p class="text-[11px] text-slate-600">${escapeHtml(item.action)}</p>
+          <div class="w-full bg-slate-200 h-1.5 rounded-full overflow-hidden">
+            <div class="bg-indigo-600 h-1.5 rounded-full" style="width: ${item.mastery}%"></div>
+          </div>
+        </div>
+      `).join("");
+
+      showToast(`知識圖譜已生成（${nodes.length} 個觀念節點，${data.latency_ms} ms）`, "success");
+      loadTelemetry();
+    }
+
+    function showKgNodeDetail(node) {
+      const box = document.getElementById("kg-node-detail");
+      box.innerHTML = `<strong>📌 選取概念：${escapeHtml(node.label)}</strong>（熟練度 ${node.mastery}% · ${escapeHtml(node.category)}）<br/>${escapeHtml(node.detail)}`;
+    }
+
     async function loadTelemetry() {
-      const res = await fetch("/api/telemetry/summary");
+      const res = await fetch("/api/telemetry/summary", {
+        headers: buildAuthHeaders(),
+      });
       if (!res.ok) return;
       const data = await res.json();
       document.getElementById("tel-quiz-clicks").textContent = data.quiz_clicks;
