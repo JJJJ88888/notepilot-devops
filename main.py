@@ -2,6 +2,7 @@ import base64
 import hashlib
 import json
 import time
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -13,7 +14,14 @@ from pydantic import BaseModel
 import note_engine
 import storage
 
-app = FastAPI(title="NotePilot - Full Learning & Telemetry App")
+
+@asynccontextmanager
+async def lifespan(app_instance: FastAPI):
+    storage.init_db()
+    yield
+
+
+app = FastAPI(title="NotePilot - Full Learning & Telemetry App", lifespan=lifespan)
 templates = Jinja2Templates(directory="templates")
 FLAGS_PATH = Path("flags.json")
 
@@ -57,6 +65,10 @@ class SaveNoteRequest(BaseModel):
 class AddQuizBankRequest(BaseModel):
     note_title: str
     questions: list[dict[str, Any]]
+
+
+class QuizAttemptRequest(BaseModel):
+    is_correct: bool
 
 
 def load_flags() -> dict:
@@ -157,11 +169,6 @@ def verify_access_and_flag(
             detail=f"Blocked by server: '{flag_name}' is currently OFF.",
         )
     return user_id
-
-
-@app.on_event("startup")
-def on_startup() -> None:
-    storage.init_db()
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -414,6 +421,28 @@ def api_add_quiz_bank(
     return {"status": "ok", "added_count": len(added), "items": added}
 
 
+@app.post("/api/quiz-bank/{item_id}/attempt")
+def api_record_quiz_attempt(
+    item_id: int,
+    payload: QuizAttemptRequest,
+    auth_ctx: tuple[str, str] = Depends(require_roles(ALLOWED_ROLES)),
+):
+    uid, _ = auth_ctx
+    updated = storage.record_quiz_attempt(uid, item_id, payload.is_correct)
+    if not updated:
+        raise HTTPException(status_code=404, detail="找不到該題目。")
+    storage.log_telemetry(
+        uid,
+        "quiz_attempt",
+        is_on("ai_quiz_generator", uid),
+        is_on("ai_structured_summary_v2", uid),
+        1.0,
+        200,
+        f"correct={payload.is_correct}",
+    )
+    return {"status": "ok", "item": updated}
+
+
 @app.delete("/api/quiz-bank/{item_id}")
 def api_delete_quiz_item(
     item_id: int,
@@ -431,7 +460,7 @@ def api_telemetry_summary(auth_ctx: tuple[str, str] = Depends(require_roles(ALLO
     _ = auth_ctx
     return storage.get_telemetry_summary()
 
-##個人化知識圖譜
+
 @app.post("/api/knowledge-graph")
 def generate_knowledge_graph_api(
     payload: Optional[NoteTextRequest] = Body(default=None),
@@ -442,7 +471,6 @@ def generate_knowledge_graph_api(
     note_text = (payload.note_text if payload else "").strip()
     saved_notes = storage.list_notes(uid)
 
-    # 彙整當前輸入筆記與個人已收藏筆記的概念
     raw_lines = [line.strip() for line in note_text.splitlines() if line.strip()]
     for sn in saved_notes[:5]:
         title = (sn.get("title") or "").strip()
@@ -480,7 +508,6 @@ def generate_knowledge_graph_api(
             {"id": "node-3", "label": "Feature Toggle", "detail": "控制 ON/OFF 與灰度比例", "mastery": 50, "category": "實驗發布"},
         ]
 
-    # 建立觀念關聯邊（中心主題串聯與相鄰概念延伸）
     for i in range(len(nodes) - 1):
         edges.append({
             "source": nodes[i]["id"],
@@ -494,7 +521,6 @@ def generate_knowledge_graph_api(
             "relation": "架構閉環",
         })
 
-    # 依熟練度低到高產生個人化推薦複習排程
     sorted_for_review = sorted(nodes, key=lambda x: x["mastery"])
     review_intervals = ["今天（優先複習）", "1 天後（間隔強化）", "3 天後（定期回顧）", "7 天後（長期記憶）"]
     review_schedule = []
@@ -523,4 +549,61 @@ def generate_knowledge_graph_api(
         "nodes": nodes,
         "edges": edges,
         "review_schedule": review_schedule,
+    }
+
+
+@app.post("/api/cram-mode")
+def api_quick_cram_mode(
+    payload: Optional[NoteTextRequest] = Body(default=None),
+    auth_ctx: tuple[str, str] = Depends(require_roles(ALLOWED_ROLES)),
+):
+    uid, _ = auth_ctx
+    t0 = time.perf_counter()
+    note_text = (payload.note_text if payload else "").strip()
+
+    summary_points: list[dict[str, str]] = []
+    seen_concepts: set[str] = set()
+
+    if note_text:
+        parsed = note_engine.generate_structured_summary(note_text)
+        for row in parsed.get("rows", []):
+            concept = str(row.get("concept", "")).strip()
+            if concept and concept not in seen_concepts:
+                seen_concepts.add(concept)
+                summary_points.append({"concept": concept, "point": str(row.get("point", "")), "source": "當前筆記"})
+
+    for saved in storage.list_notes(uid)[:6]:
+        for row in saved.get("summary_rows", []):
+            concept = str(row.get("concept", "")).strip()
+            if concept and concept not in seen_concepts:
+                seen_concepts.add(concept)
+                summary_points.append({
+                    "concept": concept,
+                    "point": str(row.get("point", "")),
+                    "source": saved.get("title", "收藏筆記"),
+                })
+
+    bank_items = storage.list_quiz_bank(uid)
+    high_freq_mistakes = sorted(
+        bank_items,
+        key=lambda x: (int(x.get("wrong_count", 0)), int(x.get("id", 0))),
+        reverse=True,
+    )
+
+    latency = (time.perf_counter() - t0) * 1000
+    storage.log_telemetry(
+        uid,
+        "cram_mode_open",
+        is_on("ai_quiz_generator", uid),
+        is_on("ai_structured_summary_v2", uid),
+        latency,
+        200,
+        f"points={len(summary_points)},mistakes={len(high_freq_mistakes)}",
+    )
+    return {
+        "status": "ok",
+        "user_id": uid,
+        "latency_ms": round(latency, 1),
+        "summary_points": summary_points[:10],
+        "high_freq_mistakes": high_freq_mistakes[:8],
     }
