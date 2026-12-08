@@ -55,9 +55,9 @@
         <div>
           <div class="flex items-center gap-2">
             <h1 class="text-lg font-bold text-slate-900">NotePilot</h1>
-            <span class="px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 text-[11px] font-semibold border border-indigo-100">W3 Full App</span>
+            <span class="px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 text-[11px] font-semibold border border-indigo-100">Final Release</span>
           </div>
-          <p class="text-xs text-slate-500">多格式筆記整理 · 收藏資料夾 · 題庫刷題 · Telemetry</p>
+          <p class="text-xs text-slate-500">多格式筆記整理 · 收藏資料夾 · 題庫刷題 · 知識圖譜 · 5分鐘速讀</p>
         </div>
       </div>
 
@@ -128,6 +128,10 @@
       <button id="tab-btn-kg" type="button" onclick="switchTab('kg')"
         class="px-4 py-2 rounded-xl text-sm font-bold transition cursor-pointer bg-white text-slate-600 border border-slate-200 hover:bg-slate-100">
         🧠 個人化知識圖譜
+      </button>
+      <button id="tab-btn-cram" type="button" onclick="switchTab('cram')"
+        class="px-4 py-2 rounded-xl text-sm font-bold transition cursor-pointer bg-white text-slate-600 border border-slate-200 hover:bg-slate-100">
+        ⏱️ 考前 5 分鐘速讀
       </button>
     </div>
 
@@ -328,7 +332,6 @@
 
     <!-- ==================== TAB 4: 個人化知識圖譜 ==================== -->
     <section id="tab-kg" class="hidden grid grid-cols-1 lg:grid-cols-12 gap-6">
-      <!-- 左側：SVG 觀念關聯圖畫布 -->
       <div class="lg:col-span-8 bg-white border border-slate-200 rounded-2xl p-5 shadow-xs space-y-4">
         <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
           <div>
@@ -356,7 +359,6 @@
         </div>
       </div>
 
-      <!-- 右側：個人化推薦複習排程 -->
       <div class="lg:col-span-4 bg-white border border-slate-200 rounded-2xl p-5 shadow-xs space-y-4">
         <div>
           <h2 class="text-base font-bold text-slate-900">📅 推薦複習排程</h2>
@@ -364,6 +366,45 @@
         </div>
         <div id="kg-review-list" class="space-y-2.5">
           <p class="text-xs text-slate-400 py-6 text-center">生成知識圖譜後，將自動產生個人化複習建議。</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 5: 考前 5 分鐘速讀模式 ==================== -->
+    <section id="tab-cram" class="hidden space-y-5">
+      <div class="rounded-2xl bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 text-white p-5 shadow-md flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <span class="px-2.5 py-0.5 rounded-full bg-amber-400/20 text-amber-300 text-[11px] font-bold border border-amber-400/30">Quick Cram Mode</span>
+          <h2 class="text-lg font-bold mt-1">⏱️ 考前 5 分鐘速讀衝刺</h2>
+          <p class="text-xs text-slate-300">隱藏干擾資訊，只保留「核心考點對比表」與「SQLite 高頻錯題」</p>
+        </div>
+        <div class="flex items-center gap-3 bg-white/10 px-4 py-2.5 rounded-xl border border-white/15">
+          <span id="cram-timer-display" class="font-mono text-2xl font-bold tracking-wider text-amber-300">05:00</span>
+          <div class="flex gap-1.5 text-xs">
+            <button type="button" onclick="startCramTimer()" class="px-2.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-600 text-white font-bold cursor-pointer">開始</button>
+            <button type="button" onclick="pauseCramTimer()" class="px-2.5 py-1.5 rounded-lg bg-slate-600 hover:bg-slate-500 text-white font-bold cursor-pointer">暫停</button>
+            <button type="button" onclick="resetCramTimer()" class="px-2.5 py-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-slate-200 font-semibold cursor-pointer">重設</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="cram-alert-box" class="hidden"></div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <div class="lg:col-span-6 bg-white border border-slate-200 rounded-2xl p-5 shadow-xs space-y-3">
+          <div class="flex items-center justify-between">
+            <h3 class="text-base font-bold text-slate-900">📌 核心考點速讀卡</h3>
+            <button type="button" onclick="loadCramMode()" class="text-xs text-indigo-600 underline cursor-pointer">同步最新筆記</button>
+          </div>
+          <div id="cram-summary-list" class="space-y-2 max-h-96 overflow-y-auto"></div>
+        </div>
+
+        <div class="lg:col-span-6 bg-white border border-slate-200 rounded-2xl p-5 shadow-xs space-y-3">
+          <div class="flex items-center justify-between">
+            <h3 class="text-base font-bold text-slate-900">🔥 高頻錯題快刷（錯題優先）</h3>
+            <span class="text-[11px] text-slate-500">刷題答錯會自動累計次數</span>
+          </div>
+          <div id="cram-mistakes-list" class="space-y-3 max-h-96 overflow-y-auto"></div>
         </div>
       </div>
     </section>
@@ -455,7 +496,7 @@
     }
 
     function switchTab(tab) {
-      ["learn", "folders", "quizbank", "kg"].forEach(t => {
+      ["learn", "folders", "quizbank", "kg", "cram"].forEach(t => {
         document.getElementById(`tab-${t}`).classList.toggle("hidden", t !== tab);
         const btn = document.getElementById(`tab-btn-${t}`);
         btn.className = t === tab
@@ -465,6 +506,7 @@
       if (tab === "folders") loadFoldersAndNotes();
       if (tab === "quizbank") loadQuizBank();
       if (tab === "kg") generateKnowledgeGraph();
+      if (tab === "cram") loadCramMode();
     }
 
     async function handleFileUpload(event) {
@@ -774,7 +816,10 @@
         <div id="bank-card-${item.id}" class="rounded-xl border border-slate-200 p-4 space-y-2.5 bg-slate-50/40">
           <div class="flex items-start justify-between gap-2">
             <div>
-              <span class="text-[11px] font-semibold text-indigo-600">來源：${escapeHtml(item.note_title)}</span>
+              <div class="flex items-center gap-2">
+                <span class="text-[11px] font-semibold text-indigo-600">來源：${escapeHtml(item.note_title)}</span>
+                ${item.wrong_count > 0 ? `<span class="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 text-[10px] font-bold">歷史錯題 ${item.wrong_count} 次</span>` : ''}
+              </div>
               <p class="text-sm font-bold text-slate-900 mt-0.5">${idx + 1}. ${escapeHtml(item.question)}</p>
             </div>
             <button type="button" onclick="deleteBankItem(${item.id})" class="text-xs text-rose-500 hover:underline cursor-pointer">移除</button>
@@ -811,6 +856,12 @@
       exp.textContent = isRight ? "✓ 答對了！" : `✕ 答錯了，正確答案為選項 ${String.fromCharCode(65 + correct)}。`;
       exp.classList.remove("hidden");
       document.getElementById("practice-score-badge").textContent = `目前答對：${practiceCorrectCount} / ${total} 題`;
+
+      fetch(`/api/quiz-bank/${itemId}/attempt`, {
+        method: "POST",
+        headers: buildAuthHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ is_correct: isRight }),
+      });
     }
 
     async function deleteBankItem(id) {
@@ -966,6 +1017,101 @@
     function showKgNodeDetail(node) {
       const box = document.getElementById("kg-node-detail");
       box.innerHTML = `<strong>📌 選取概念：${escapeHtml(node.label)}</strong>（熟練度 ${node.mastery}% · ${escapeHtml(node.category)}）<br/>${escapeHtml(node.detail)}`;
+    }
+
+    let cramSecondsLeft = 300;
+    let cramTimerId = null;
+
+    function updateCramTimerUI() {
+      const m = String(Math.floor(cramSecondsLeft / 60)).padStart(2, "0");
+      const s = String(cramSecondsLeft % 60).padStart(2, "0");
+      const el = document.getElementById("cram-timer-display");
+      if (el) el.textContent = `${m}:${s}`;
+    }
+
+    function startCramTimer() {
+      if (cramTimerId) return;
+      cramTimerId = setInterval(() => {
+        if (cramSecondsLeft > 0) {
+          cramSecondsLeft -= 1;
+          updateCramTimerUI();
+        } else {
+          pauseCramTimer();
+          showToast("⏰ 5 分鐘速讀時間到！準備上考場吧！", "success");
+        }
+      }, 1000);
+    }
+
+    function pauseCramTimer() {
+      if (cramTimerId) {
+        clearInterval(cramTimerId);
+        cramTimerId = null;
+      }
+    }
+
+    function resetCramTimer() {
+      pauseCramTimer();
+      cramSecondsLeft = 300;
+      updateCramTimerUI();
+    }
+
+    async function loadCramMode() {
+      const alertBox = document.getElementById("cram-alert-box");
+      const sumList = document.getElementById("cram-summary-list");
+      const misList = document.getElementById("cram-mistakes-list");
+      const noteText = document.getElementById("raw-note-input").value.trim();
+      alertBox.classList.add("hidden");
+
+      const res = await fetch("/api/cram-mode", {
+        method: "POST",
+        headers: buildAuthHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ note_text: noteText }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        alertBox.innerHTML = renderErrorAlert(res.status, data.detail || "請先切換為 Student 或 Admin 身分。");
+        alertBox.classList.remove("hidden");
+        sumList.innerHTML = "";
+        misList.innerHTML = "";
+        return;
+      }
+
+      const points = data.summary_points || [];
+      sumList.innerHTML = points.length
+        ? points.map(p => `
+            <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-xs font-bold text-indigo-700">${escapeHtml(p.concept)}</span>
+                <span class="text-[10px] px-2 py-0.5 rounded bg-white border border-slate-200 text-slate-500">${escapeHtml(p.source)}</span>
+              </div>
+              <p class="text-xs text-slate-700 mt-1 leading-relaxed">${escapeHtml(p.point)}</p>
+            </div>
+          `).join("")
+        : `<p class="text-xs text-slate-400 py-6 text-center">尚未有整理好的考點，請先在學習區輸入筆記！</p>`;
+
+      const mistakes = data.high_freq_mistakes || [];
+      misList.innerHTML = mistakes.length
+        ? mistakes.map((m, i) => `
+            <div class="rounded-xl border ${m.wrong_count > 0 ? 'border-rose-200 bg-rose-50/40' : 'border-slate-200 bg-slate-50/50'} p-3.5 space-y-2">
+              <div class="flex items-start justify-between gap-2">
+                <p class="text-xs font-bold text-slate-900">${i + 1}. ${escapeHtml(m.question)}</p>
+                <span class="shrink-0 px-2 py-0.5 rounded-full text-[10px] font-bold ${m.wrong_count > 0 ? 'bg-rose-100 text-rose-700' : 'bg-slate-200 text-slate-600'}">
+                  ${m.wrong_count > 0 ? `錯題 ${m.wrong_count} 次` : '題庫收錄'}
+                </span>
+              </div>
+              <button type="button" onclick="document.getElementById('cram-ans-${i}').classList.toggle('hidden')"
+                class="text-[11px] font-semibold text-indigo-600 hover:underline cursor-pointer">
+                👁️ 顯示 / 隱藏正解與解析
+              </button>
+              <div id="cram-ans-${i}" class="hidden rounded-lg bg-white border border-emerald-200 p-2.5 text-xs text-emerald-800">
+                <strong>正解：</strong>${escapeHtml((m.options || [])[m.answer_index] || '')}<br/>
+                <span class="text-slate-600">${escapeHtml(m.explanation)}</span>
+              </div>
+            </div>
+          `).join("")
+        : `<p class="text-xs text-slate-400 py-6 text-center">題庫目前為空，先到學習區生成題目並按「加入題庫」吧！</p>`;
+
+      loadTelemetry();
     }
 
     async function loadTelemetry() {
