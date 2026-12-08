@@ -220,25 +220,23 @@ def test_login_and_admin_only_role_switcher(monkeypatch, tmp_path):
     _setup_isolated_env(monkeypatch, tmp_path)
     local_client = TestClient(main.app)
 
-    # 未登入訪問首頁應顯示登入頁
     landing = local_client.get("/")
     assert landing.status_code == 200
     assert "登入 NotePilot" in landing.text
 
-    # 密碼錯誤應回傳 401
     bad_login = local_client.post("/api/auth/login", json={"username": "student-01", "password": "wrong"})
     assert bad_login.status_code == 401
 
-    # 學生登入後不顯示管理者身分切換列
     stu_login = local_client.post("/api/auth/login", json={"username": "student-01", "password": "note1234"})
     assert stu_login.status_code == 200
     stu_home = local_client.get("/")
     assert stu_home.status_code == 200
     assert "admin-role-switcher" not in stu_home.text
+    assert "admin-telemetry-panel" not in stu_home.text
 
-    # 管理者登入後應顯示身分切換列
     adm_login = local_client.post("/api/auth/login", json={"username": "admin-01", "password": "admin1234"})
     assert adm_login.status_code == 200
     adm_home = local_client.get("/")
     assert adm_home.status_code == 200
     assert "admin-role-switcher" in adm_home.text
+    assert "admin-telemetry-panel" in adm_home.text
