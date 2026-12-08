@@ -291,6 +291,42 @@
           <div id="quiz-list" class="mt-3 space-y-3"></div>
         </div>
       </div>
+
+      {% if is_admin_session %}
+      <!-- ==================== 管理者限定：W3 TELEMETRY 實驗數據儀表板（僅顯示於學習與 AI 摘要測驗頁籤） ==================== -->
+      <div id="admin-telemetry-panel" class="lg:col-span-12 bg-white border border-slate-200 rounded-2xl p-5 shadow-xs space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 class="text-sm sm:text-base font-bold text-slate-900">📊 W3 實驗數據追蹤（Telemetry &amp; ON/OFF 變體對照）</h2>
+            <p class="text-xs text-slate-500">自動記錄「一鍵生成測驗點擊數」、API 回應延遲（ms）與 ON / OFF 狀態對照結果（僅管理者端顯示）</p>
+          </div>
+          <button type="button" onclick="loadTelemetry()" class="px-3 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-semibold text-slate-700 cursor-pointer">
+            刷新數據
+          </button>
+        </div>
+
+        <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <div class="rounded-xl bg-slate-50 border border-slate-200 p-3">
+            <p class="text-[11px] text-slate-500 font-medium">一鍵測驗點擊數</p>
+            <p id="tel-quiz-clicks" class="text-xl font-bold text-indigo-700 mt-0.5">0</p>
+          </div>
+          <div class="rounded-xl bg-slate-50 border border-slate-200 p-3">
+            <p class="text-[11px] text-slate-500 font-medium">全站平均 API 延遲</p>
+            <p id="tel-avg-latency" class="text-xl font-bold text-slate-900 mt-0.5">0 ms</p>
+          </div>
+          <div class="rounded-xl bg-emerald-50/70 border border-emerald-200 p-3">
+            <p class="text-[11px] text-emerald-700 font-semibold">變體 ON（測驗成功）</p>
+            <p id="tel-on-stats" class="text-sm font-bold text-emerald-900 mt-1">0 次 · 0 ms</p>
+          </div>
+          <div class="rounded-xl bg-rose-50/70 border border-rose-200 p-3">
+            <p class="text-[11px] text-rose-700 font-semibold">變體 OFF（403 阻擋）</p>
+            <p id="tel-off-stats" class="text-sm font-bold text-rose-900 mt-1">0 次 · 0 ms</p>
+          </div>
+        </div>
+
+        <div id="tel-recent-list" class="text-xs text-slate-600 bg-slate-50 rounded-xl p-3 border border-slate-200 max-h-36 overflow-y-auto space-y-1"></div>
+      </div>
+      {% endif %}
     </section>
 
     <!-- ==================== TAB 2: 收藏資料夾檢視 ==================== -->
@@ -416,40 +452,6 @@
           <div id="cram-mistakes-list" class="space-y-2.5 max-h-[420px] overflow-y-auto"></div>
         </div>
       </div>
-    </section>
-
-    <!-- ==================== W3 TELEMETRY 實驗數據儀表板 ==================== -->
-    <section class="bg-white border border-slate-200 rounded-2xl p-5 shadow-xs space-y-4">
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h2 class="text-sm sm:text-base font-bold text-slate-900">📊 W3 實驗數據追蹤（Telemetry &amp; ON/OFF 變體對照）</h2>
-          <p class="text-xs text-slate-500">自動記錄「一鍵生成測驗點擊數」、API 回應延遲（ms）與 ON / OFF 狀態對照結果</p>
-        </div>
-        <button type="button" onclick="loadTelemetry()" class="px-3 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-semibold text-slate-700 cursor-pointer">
-          刷新數據
-        </button>
-      </div>
-
-      <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <div class="rounded-xl bg-slate-50 border border-slate-200 p-3">
-          <p class="text-[11px] text-slate-500 font-medium">一鍵測驗點擊數</p>
-          <p id="tel-quiz-clicks" class="text-xl font-bold text-indigo-700 mt-0.5">0</p>
-        </div>
-        <div class="rounded-xl bg-slate-50 border border-slate-200 p-3">
-          <p class="text-[11px] text-slate-500 font-medium">全站平均 API 延遲</p>
-          <p id="tel-avg-latency" class="text-xl font-bold text-slate-900 mt-0.5">0 ms</p>
-        </div>
-        <div class="rounded-xl bg-emerald-50/70 border border-emerald-200 p-3">
-          <p class="text-[11px] text-emerald-700 font-semibold">變體 ON（測驗成功）</p>
-          <p id="tel-on-stats" class="text-sm font-bold text-emerald-900 mt-1">0 次 · 0 ms</p>
-        </div>
-        <div class="rounded-xl bg-rose-50/70 border border-rose-200 p-3">
-          <p class="text-[11px] text-rose-700 font-semibold">變體 OFF（403 阻擋）</p>
-          <p id="tel-off-stats" class="text-sm font-bold text-rose-900 mt-1">0 次 · 0 ms</p>
-        </div>
-      </div>
-
-      <div id="tel-recent-list" class="text-xs text-slate-600 bg-slate-50 rounded-xl p-3 border border-slate-200 max-h-36 overflow-y-auto space-y-1"></div>
     </section>
 
   </main>
@@ -1127,6 +1129,7 @@
     }
 
     async function loadTelemetry() {
+      if (!document.getElementById("tel-quiz-clicks")) return;
       const res = await fetch("/api/telemetry/summary", {
         headers: buildAuthHeaders(),
       });
