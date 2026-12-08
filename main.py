@@ -1,13 +1,16 @@
 import base64
 import hashlib
 import json
+import os
 import time
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from fastapi import Body, Depends, FastAPI, Header, HTTPException, Request, status
-from fastapi.responses import HTMLResponse, RedirectResponse
+import jwt
+from fastapi import Body, Depends, FastAPI, Header, HTTPException, Request, Response, status
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 
@@ -27,11 +30,25 @@ FLAGS_PATH = Path("flags.json")
 
 ALLOWED_ROLES = {"student", "admin"}
 ADMIN_ONLY_ROLES = {"admin"}
+JWT_SECRET = os.getenv("JWT_SECRET", "notepilot-dev-session-secret-key")
+JWT_ALGORITHM = "HS256"
+SESSION_COOKIE_NAME = "notepilot_token"
+
+DEMO_USERS = {
+    "student-01": {"password": "note1234", "role": "student"},
+    "admin-01": {"password": "admin1234", "role": "admin"},
+    "guest-01": {"password": "guest1234", "role": "guest"},
+}
 
 DEFAULT_FLAGS = {
     "ai_quiz_generator": {"enabled": True, "rollout": 100},
     "ai_structured_summary_v2": {"enabled": True, "rollout": 100},
 }
+
+
+class LoginRequest(BaseModel):
+    username: str
+    password: str
 
 
 class ParseFileRequest(BaseModel):
@@ -69,6 +86,30 @@ class AddQuizBankRequest(BaseModel):
 
 class QuizAttemptRequest(BaseModel):
     is_correct: bool
+
+
+def _create_session_token(user_id: str, role: str) -> str:
+    payload = {
+        "sub": user_id,
+        "role": role,
+        "exp": datetime.now(timezone.utc) + timedelta(hours=12),
+    }
+    return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
+
+
+def _read_session_from_cookie(request: Request) -> Optional[dict[str, str]]:
+    token = request.cookies.get(SESSION_COOKIE_NAME)
+    if not token:
+        return None
+    try:
+        decoded = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
+        uid = str(decoded.get("sub", "")).strip()
+        role = str(decoded.get("role", "")).strip().lower()
+        if uid and role:
+            return {"user_id": uid, "role": role}
+    except Exception:
+        return None
+    return None
 
 
 def load_flags() -> dict:
@@ -171,22 +212,66 @@ def verify_access_and_flag(
     return user_id
 
 
+@app.post("/api/auth/login")
+def api_login(payload: LoginRequest):
+    username = payload.username.strip()
+    user_rec = DEMO_USERS.get(username)
+    if not user_rec or user_rec["password"] != payload.password:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="帳號或密碼錯誤，請檢查後重試。",
+        )
+    token = _create_session_token(username, user_rec["role"])
+    resp = JSONResponse({"status": "ok", "user_id": username, "role": user_rec["role"]})
+    resp.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=token,
+        httponly=True,
+        samesite="lax",
+        max_age=43200,
+    )
+    return resp
+
+
+@app.post("/api/auth/logout")
+def api_logout():
+    resp = JSONResponse({"status": "ok"})
+    resp.delete_cookie(key=SESSION_COOKIE_NAME)
+    return resp
+
+
 @app.get("/", response_class=HTMLResponse)
 def view_note(
     request: Request,
-    user_id: str = "student-01",
-    role: str = "student",
+    user_id: Optional[str] = None,
+    role: Optional[str] = None,
 ):
+    session_user = _read_session_from_cookie(request)
+    is_admin_session = bool(session_user and session_user.get("role") == "admin")
+
+    # 尚未登入且未帶指定查詢參數時，顯示專屬登入介面
+    if session_user is None and user_id is None:
+        return templates.TemplateResponse(request=request, name="login.html", context={})
+
+    # 若為非管理者登入，禁止透過網址列自行切換為其他身分
+    if session_user and not is_admin_session:
+        active_uid = session_user["user_id"]
+        active_role = session_user["role"]
+    else:
+        active_uid = user_id if user_id is not None else (session_user["user_id"] if session_user else "student-01")
+        active_role = role if role is not None else (session_user["role"] if session_user else "student")
+
     flags = load_flags()
-    effective_uid = user_id if user_id != "anonymous" else "student-01"
+    effective_uid = active_uid if active_uid != "anonymous" else "student-01"
     quiz_on = is_on("ai_quiz_generator", effective_uid)
     summary_v2_on = is_on("ai_structured_summary_v2", effective_uid)
     return templates.TemplateResponse(
         request=request,
         name="note.html",
         context={
-            "user_id": user_id,
-            "role": role,
+            "user_id": active_uid,
+            "role": active_role,
+            "is_admin_session": is_admin_session,
             "quiz_on": quiz_on,
             "summary_v2_on": summary_v2_on,
             "flags": flags,
@@ -207,7 +292,7 @@ def quick_toggle(
         raise HTTPException(status_code=404, detail="Flag not found")
     flags[flag_name]["enabled"] = not flags[flag_name].get("enabled", False)
     save_flags(flags)
-    return RedirectResponse(url=f"/?user_id={user_id}&role={role}", status_code=303)
+    return {"status": "ok", "flag": flag_name, "enabled": flags[flag_name]["enabled"]}
 
 
 @app.post("/api/notes/parse-file")
