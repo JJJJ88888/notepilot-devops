@@ -61,17 +61,30 @@
         </div>
       </div>
 
-      <!-- 身分與角色切換器 -->
-      <div class="flex flex-wrap items-center gap-1.5 text-xs bg-slate-100 p-1.5 rounded-full border border-slate-200">
-        <span class="text-slate-500 font-medium pl-2 pr-1">身分：</span>
-        <a href="/?user_id=student-01&role=student"
-           class="px-3 py-1 rounded-full font-semibold transition {{ 'bg-indigo-600 text-white shadow-sm' if user_id == 'student-01' else 'text-slate-600 hover:bg-white' }}">Student</a>
-        <a href="/?user_id=admin-01&role=admin"
-           class="px-3 py-1 rounded-full font-semibold transition {{ 'bg-indigo-600 text-white shadow-sm' if user_id == 'admin-01' else 'text-slate-600 hover:bg-white' }}">Admin</a>
-        <a href="/?user_id=guest-01&role=guest"
-           class="px-3 py-1 rounded-full font-semibold transition {{ 'bg-amber-500 text-white shadow-sm' if role == 'guest' else 'text-slate-600 hover:bg-white' }}">Guest (403)</a>
-        <a href="/?user_id=anonymous&role=none"
-           class="px-3 py-1 rounded-full font-semibold transition {{ 'bg-rose-600 text-white shadow-sm' if user_id == 'anonymous' else 'text-slate-600 hover:bg-white' }}">未登入 (401)</a>
+      <!-- 右上角：只有管理者登入時才顯示身分切換測試列；一般使用者只顯示帳號與登出 -->
+      <div class="flex flex-wrap items-center gap-2.5">
+        {% if is_admin_session %}
+          <div id="admin-role-switcher" class="flex flex-wrap items-center gap-1.5 text-xs bg-slate-100 p-1.5 rounded-full border border-slate-200">
+            <span class="text-slate-500 font-medium pl-2 pr-1">身分：</span>
+            <a href="/?user_id=student-01&role=student"
+               class="px-3 py-1 rounded-full font-semibold transition {{ 'bg-indigo-600 text-white shadow-sm' if user_id == 'student-01' else 'text-slate-600 hover:bg-white' }}">Student</a>
+            <a href="/?user_id=admin-01&role=admin"
+               class="px-3 py-1 rounded-full font-semibold transition {{ 'bg-indigo-600 text-white shadow-sm' if user_id == 'admin-01' else 'text-slate-600 hover:bg-white' }}">Admin</a>
+            <a href="/?user_id=guest-01&role=guest"
+               class="px-3 py-1 rounded-full font-semibold transition {{ 'bg-amber-500 text-white shadow-sm' if role == 'guest' else 'text-slate-600 hover:bg-white' }}">Guest (403)</a>
+            <a href="/?user_id=anonymous&role=none"
+               class="px-3 py-1 rounded-full font-semibold transition {{ 'bg-rose-600 text-white shadow-sm' if user_id == 'anonymous' else 'text-slate-600 hover:bg-white' }}">未登入 (401)</a>
+          </div>
+        {% else %}
+          <span class="px-3 py-1.5 rounded-full bg-slate-100 border border-slate-200 text-xs font-semibold text-slate-700">
+            👤 {{ '未登入' if user_id == 'anonymous' else user_id }}（{{ role }}）
+          </span>
+        {% endif %}
+
+        <button type="button" onclick="logoutUser()"
+          class="px-3.5 py-1.5 rounded-full border border-slate-300 bg-white hover:bg-slate-100 text-xs font-bold text-slate-700 transition cursor-pointer">
+          登出
+        </button>
       </div>
     </div>
   </header>
@@ -92,22 +105,18 @@
 
       <div class="flex flex-wrap items-center gap-2">
         <span class="text-xs font-semibold text-slate-500">Feature Toggles：</span>
-        <form action="/toggle/ai_structured_summary_v2?user_id={{ user_id }}&role={{ role }}" method="post">
-          <button type="submit"
-            class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border transition cursor-pointer
-            {{ 'bg-emerald-50 text-emerald-700 border-emerald-300 hover:bg-emerald-100' if summary_v2_on else 'bg-slate-100 text-slate-600 border-slate-300 hover:bg-slate-200' }}">
-            <span class="w-2 h-2 rounded-full {{ 'bg-emerald-500' if summary_v2_on else 'bg-slate-400' }}"></span>
-            summary_v2：{{ 'ON' if summary_v2_on else 'OFF' }}
-          </button>
-        </form>
-        <form action="/toggle/ai_quiz_generator?user_id={{ user_id }}&role={{ role }}" method="post">
-          <button type="submit"
-            class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border transition cursor-pointer
-            {{ 'bg-emerald-50 text-emerald-700 border-emerald-300 hover:bg-emerald-100' if quiz_on else 'bg-slate-100 text-slate-600 border-slate-300 hover:bg-slate-200' }}">
-            <span class="w-2 h-2 rounded-full {{ 'bg-emerald-500' if quiz_on else 'bg-slate-400' }}"></span>
-            quiz_generator：{{ 'ON' if quiz_on else 'OFF' }}
-          </button>
-        </form>
+        <button type="button" onclick="toggleFeatureFlag('ai_structured_summary_v2')"
+          class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border transition cursor-pointer
+          {{ 'bg-emerald-50 text-emerald-700 border-emerald-300 hover:bg-emerald-100' if summary_v2_on else 'bg-slate-100 text-slate-600 border-slate-300 hover:bg-slate-200' }}">
+          <span class="w-2 h-2 rounded-full {{ 'bg-emerald-500' if summary_v2_on else 'bg-slate-400' }}"></span>
+          summary_v2：{{ 'ON' if summary_v2_on else 'OFF' }}
+        </button>
+        <button type="button" onclick="toggleFeatureFlag('ai_quiz_generator')"
+          class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border transition cursor-pointer
+          {{ 'bg-emerald-50 text-emerald-700 border-emerald-300 hover:bg-emerald-100' if quiz_on else 'bg-slate-100 text-slate-600 border-slate-300 hover:bg-slate-200' }}">
+          <span class="w-2 h-2 rounded-full {{ 'bg-emerald-500' if quiz_on else 'bg-slate-400' }}"></span>
+          quiz_generator：{{ 'ON' if quiz_on else 'OFF' }}
+        </button>
       </div>
     </div>
 
@@ -137,7 +146,6 @@
 
     <!-- ==================== TAB 1: 學習介面 ==================== -->
     <section id="tab-learn" class="grid grid-cols-1 lg:grid-cols-12 gap-6">
-      <!-- 左欄：多格式輸入與筆記編輯 -->
       <div class="lg:col-span-5 bg-white border border-slate-200 rounded-2xl p-5 shadow-xs space-y-4">
         <div class="flex items-center justify-between">
           <h2 class="text-base font-bold text-slate-900">📝 筆記輸入與多格式解析</h2>
@@ -161,7 +169,6 @@
           </div>
         </div>
 
-        <!-- 多格式檔案上傳 -->
         <div class="rounded-xl border border-dashed border-indigo-300 bg-indigo-50/40 p-3 flex flex-wrap items-center justify-between gap-2">
           <div class="text-xs text-slate-600">
             <p class="font-semibold text-indigo-900">上傳課程檔案自動解析</p>
@@ -189,10 +196,7 @@
         </div>
       </div>
 
-      <!-- 右欄：AI 摘要 + 動態 3 題小測驗 -->
       <div class="lg:col-span-7 space-y-5">
-
-        <!-- 1. 結構化摘要區 -->
         <div class="bg-white border border-slate-200 rounded-2xl p-5 shadow-xs">
           <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
             <div class="flex items-center gap-2">
@@ -246,7 +250,6 @@
           {% endif %}
         </div>
 
-        <!-- 2. 動態 3 題小測驗區 -->
         <div class="bg-white border border-slate-200 rounded-2xl p-5 shadow-xs">
           <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
             <div class="flex items-center gap-2">
@@ -391,14 +394,12 @@
 
       <div id="cram-alert-box" class="hidden"></div>
 
-      <!-- 高頻關鍵字速覽標籤列 -->
       <div class="bg-white border border-slate-200 rounded-2xl px-4 py-3 shadow-xs flex flex-wrap items-center gap-2">
         <span class="text-xs font-bold text-slate-700 mr-1">🔑 必看關鍵字：</span>
         <div id="cram-keywords-bar" class="flex flex-wrap gap-1.5 text-xs"></div>
       </div>
 
       <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <!-- 左欄：一句話考點速讀卡 -->
         <div class="lg:col-span-6 bg-white border border-slate-200 rounded-2xl p-5 shadow-xs space-y-3">
           <div class="flex items-center justify-between">
             <h3 class="text-base font-bold text-slate-900">📌 一句話考點速讀卡</h3>
@@ -407,7 +408,6 @@
           <div id="cram-summary-list" class="divide-y divide-slate-100 max-h-[420px] overflow-y-auto"></div>
         </div>
 
-        <!-- 右欄：高頻錯題速覽 -->
         <div class="lg:col-span-6 bg-white border border-slate-200 rounded-2xl p-5 shadow-xs space-y-3">
           <div class="flex items-center justify-between">
             <h3 class="text-base font-bold text-slate-900">🔥 高頻錯題速覽（錯題優先）</h3>
@@ -473,6 +473,24 @@
       if (currentUserId) headers["X-User-Id"] = currentUserId;
       if (currentUserRole) headers["X-User-Role"] = currentUserRole;
       return headers;
+    }
+
+    async function logoutUser() {
+      await fetch("/api/auth/logout", { method: "POST" });
+      window.location.href = "/";
+    }
+
+    async function toggleFeatureFlag(flagName) {
+      const res = await fetch(`/toggle/${flagName}`, {
+        method: "POST",
+        headers: buildAuthHeaders(),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        showToast(data.detail || `權限不足無法切換開關 (HTTP ${res.status})`, "error");
+        return;
+      }
+      window.location.href = `/?user_id=${encodeURIComponent(currentUserId || 'anonymous')}&role=${encodeURIComponent(currentUserRole || 'none')}`;
     }
 
     function escapeHtml(str) {
@@ -882,7 +900,6 @@
       }
     }
 
-    // 反白文字偵測（支援 textarea 與一般網頁文字）
     document.addEventListener("mouseup", (e) => {
       const modal = document.getElementById("highlight-modal");
       const btn = document.getElementById("highlight-ask-btn");
