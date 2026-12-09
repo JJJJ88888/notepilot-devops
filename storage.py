@@ -57,10 +57,14 @@ def init_db(db_path: Optional[Path] = None) -> None:
                 options_json TEXT NOT NULL,
                 answer_index INTEGER NOT NULL,
                 explanation TEXT NOT NULL,
+                wrong_count INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL
             )
             """
         )
+        cols = {row["name"] for row in conn.execute("PRAGMA table_info(quiz_bank)").fetchall()}
+        if "wrong_count" not in cols:
+            conn.execute("ALTER TABLE quiz_bank ADD COLUMN wrong_count INTEGER NOT NULL DEFAULT 0")
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS telemetry_events (
@@ -223,8 +227,8 @@ def add_quiz_items(
         for q in questions:
             cur = conn.execute(
                 """
-                INSERT INTO quiz_bank (user_id, note_title, question, options_json, answer_index, explanation, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO quiz_bank (user_id, note_title, question, options_json, answer_index, explanation, wrong_count, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, 0, ?)
                 """,
                 (
                     user_id,
@@ -245,6 +249,7 @@ def add_quiz_items(
                     "options": q["options"],
                     "answer_index": int(q.get("answer_index", 0)),
                     "explanation": q.get("explanation", ""),
+                    "wrong_count": 0,
                     "created_at": now,
                 }
             )
@@ -256,7 +261,7 @@ def list_quiz_bank(user_id: str, db_path: Optional[Path] = None) -> list[dict[st
     init_db(db_path)
     with get_connection(db_path) as conn:
         rows = conn.execute(
-            "SELECT * FROM quiz_bank WHERE user_id = ? ORDER BY id DESC",
+            "SELECT * FROM quiz_bank WHERE user_id = ? ORDER BY wrong_count DESC, id DESC",
             (user_id,),
         ).fetchall()
     result = []
@@ -265,6 +270,31 @@ def list_quiz_bank(user_id: str, db_path: Optional[Path] = None) -> list[dict[st
         item["options"] = json.loads(item.pop("options_json", "[]"))
         result.append(item)
     return result
+
+
+def record_quiz_attempt(
+    user_id: str,
+    item_id: int,
+    is_correct: bool,
+    db_path: Optional[Path] = None,
+) -> Optional[dict[str, Any]]:
+    init_db(db_path)
+    with get_connection(db_path) as conn:
+        if not is_correct:
+            conn.execute(
+                "UPDATE quiz_bank SET wrong_count = wrong_count + 1 WHERE id = ? AND user_id = ?",
+                (item_id, user_id),
+            )
+            conn.commit()
+        row = conn.execute(
+            "SELECT * FROM quiz_bank WHERE id = ? AND user_id = ?",
+            (item_id, user_id),
+        ).fetchone()
+    if not row:
+        return None
+    item = dict(row)
+    item["options"] = json.loads(item.pop("options_json", "[]"))
+    return item
 
 
 def delete_quiz_item(user_id: str, item_id: int, db_path: Optional[Path] = None) -> bool:

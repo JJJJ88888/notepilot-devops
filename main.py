@@ -1,29 +1,54 @@
 import base64
 import hashlib
 import json
+import os
 import time
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+import jwt
 from fastapi import Body, Depends, FastAPI, Header, HTTPException, Request, status
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 
 import note_engine
 import storage
 
-app = FastAPI(title="NotePilot - Full Learning & Telemetry App")
+
+@asynccontextmanager
+async def lifespan(app_instance: FastAPI):
+    storage.init_db()
+    yield
+
+
+app = FastAPI(title="NotePilot - Full Learning & Telemetry App", lifespan=lifespan)
 templates = Jinja2Templates(directory="templates")
 FLAGS_PATH = Path("flags.json")
 
 ALLOWED_ROLES = {"student", "admin"}
 ADMIN_ONLY_ROLES = {"admin"}
+JWT_SECRET = os.getenv("JWT_SECRET", "notepilot-dev-session-secret-key")
+JWT_ALGORITHM = "HS256"
+SESSION_COOKIE_NAME = "notepilot_token"
+
+DEMO_USERS = {
+    "student-01": {"password": "note1234", "role": "student"},
+    "admin-01": {"password": "admin1234", "role": "admin"},
+    "guest-01": {"password": "guest1234", "role": "guest"},
+}
 
 DEFAULT_FLAGS = {
     "ai_quiz_generator": {"enabled": True, "rollout": 100},
     "ai_structured_summary_v2": {"enabled": True, "rollout": 100},
 }
+
+
+class LoginRequest(BaseModel):
+    username: str
+    password: str
 
 
 class ParseFileRequest(BaseModel):
@@ -57,6 +82,34 @@ class SaveNoteRequest(BaseModel):
 class AddQuizBankRequest(BaseModel):
     note_title: str
     questions: list[dict[str, Any]]
+
+
+class QuizAttemptRequest(BaseModel):
+    is_correct: bool
+
+
+def _create_session_token(user_id: str, role: str) -> str:
+    payload = {
+        "sub": user_id,
+        "role": role,
+        "exp": datetime.now(timezone.utc) + timedelta(hours=12),
+    }
+    return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
+
+
+def _read_session_from_cookie(request: Request) -> Optional[dict[str, str]]:
+    token = request.cookies.get(SESSION_COOKIE_NAME)
+    if not token:
+        return None
+    try:
+        decoded = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
+        uid = str(decoded.get("sub", "")).strip()
+        role = str(decoded.get("role", "")).strip().lower()
+        if uid and role:
+            return {"user_id": uid, "role": role}
+    except Exception:
+        return None
+    return None
 
 
 def load_flags() -> dict:
@@ -159,27 +212,64 @@ def verify_access_and_flag(
     return user_id
 
 
-@app.on_event("startup")
-def on_startup() -> None:
-    storage.init_db()
+@app.post("/api/auth/login")
+def api_login(payload: LoginRequest):
+    username = payload.username.strip()
+    user_rec = DEMO_USERS.get(username)
+    if not user_rec or user_rec["password"] != payload.password:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="帳號或密碼錯誤，請檢查後重試。",
+        )
+    token = _create_session_token(username, user_rec["role"])
+    resp = JSONResponse({"status": "ok", "user_id": username, "role": user_rec["role"]})
+    resp.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=token,
+        httponly=True,
+        samesite="lax",
+        max_age=43200,
+    )
+    return resp
+
+
+@app.post("/api/auth/logout")
+def api_logout():
+    resp = JSONResponse({"status": "ok"})
+    resp.delete_cookie(key=SESSION_COOKIE_NAME)
+    return resp
 
 
 @app.get("/", response_class=HTMLResponse)
 def view_note(
     request: Request,
-    user_id: str = "student-01",
-    role: str = "student",
+    user_id: Optional[str] = None,
+    role: Optional[str] = None,
 ):
+    session_user = _read_session_from_cookie(request)
+    is_admin_session = bool(session_user and session_user.get("role") == "admin")
+
+    if session_user is None and user_id is None:
+        return templates.TemplateResponse(request=request, name="login.html", context={})
+
+    if session_user and not is_admin_session:
+        active_uid = session_user["user_id"]
+        active_role = session_user["role"]
+    else:
+        active_uid = user_id if user_id is not None else (session_user["user_id"] if session_user else "student-01")
+        active_role = role if role is not None else (session_user["role"] if session_user else "student")
+
     flags = load_flags()
-    effective_uid = user_id if user_id != "anonymous" else "student-01"
+    effective_uid = active_uid if active_uid != "anonymous" else "student-01"
     quiz_on = is_on("ai_quiz_generator", effective_uid)
     summary_v2_on = is_on("ai_structured_summary_v2", effective_uid)
     return templates.TemplateResponse(
         request=request,
         name="note.html",
         context={
-            "user_id": user_id,
-            "role": role,
+            "user_id": active_uid,
+            "role": active_role,
+            "is_admin_session": is_admin_session,
             "quiz_on": quiz_on,
             "summary_v2_on": summary_v2_on,
             "flags": flags,
@@ -200,7 +290,7 @@ def quick_toggle(
         raise HTTPException(status_code=404, detail="Flag not found")
     flags[flag_name]["enabled"] = not flags[flag_name].get("enabled", False)
     save_flags(flags)
-    return RedirectResponse(url=f"/?user_id={user_id}&role={role}", status_code=303)
+    return {"status": "ok", "flag": flag_name, "enabled": flags[flag_name]["enabled"]}
 
 
 @app.post("/api/notes/parse-file")
@@ -414,6 +504,28 @@ def api_add_quiz_bank(
     return {"status": "ok", "added_count": len(added), "items": added}
 
 
+@app.post("/api/quiz-bank/{item_id}/attempt")
+def api_record_quiz_attempt(
+    item_id: int,
+    payload: QuizAttemptRequest,
+    auth_ctx: tuple[str, str] = Depends(require_roles(ALLOWED_ROLES)),
+):
+    uid, _ = auth_ctx
+    updated = storage.record_quiz_attempt(uid, item_id, payload.is_correct)
+    if not updated:
+        raise HTTPException(status_code=404, detail="找不到該題目。")
+    storage.log_telemetry(
+        uid,
+        "quiz_attempt",
+        is_on("ai_quiz_generator", uid),
+        is_on("ai_structured_summary_v2", uid),
+        1.0,
+        200,
+        f"correct={payload.is_correct}",
+    )
+    return {"status": "ok", "item": updated}
+
+
 @app.delete("/api/quiz-bank/{item_id}")
 def api_delete_quiz_item(
     item_id: int,
@@ -431,7 +543,7 @@ def api_telemetry_summary(auth_ctx: tuple[str, str] = Depends(require_roles(ALLO
     _ = auth_ctx
     return storage.get_telemetry_summary()
 
-##個人化知識圖譜
+
 @app.post("/api/knowledge-graph")
 def generate_knowledge_graph_api(
     payload: Optional[NoteTextRequest] = Body(default=None),
@@ -442,35 +554,38 @@ def generate_knowledge_graph_api(
     note_text = (payload.note_text if payload else "").strip()
     saved_notes = storage.list_notes(uid)
 
-    # 彙整當前輸入筆記與個人已收藏筆記的概念
-    raw_lines = [line.strip() for line in note_text.splitlines() if line.strip()]
-    for sn in saved_notes[:5]:
-        title = (sn.get("title") or "").strip()
-        if title:
-            raw_lines.append(f"{title}：{sn.get('raw_text', '')[:60]}")
-
     nodes = []
     edges = []
     seen_concepts = set()
 
-    for idx, line in enumerate(raw_lines[:8]):
-        if "：" in line:
-            concept, desc = line.split("：", 1)
-        elif ":" in line:
-            concept, desc = line.split(":", 1)
-        else:
-            concept, desc = line[:14], line
-        concept = concept.strip()[:20]
-        if not concept or concept in seen_concepts:
+    if note_text:
+        for idx, (concept, desc) in enumerate(note_engine._split_note_facts(note_text)[:8]):
+            label = concept.strip()[:20]
+            if not label or label in seen_concepts:
+                continue
+            seen_concepts.add(label)
+            mastery = max(35, min(95, 85 - idx * 8))
+            nodes.append({
+                "id": f"node-{len(nodes) + 1}",
+                "label": label,
+                "detail": desc.strip()[:90] or "核心觀念節點",
+                "mastery": mastery,
+                "category": "當前筆記",
+            })
+
+    for sn in saved_notes[:4]:
+        if len(nodes) >= 8:
+            break
+        label = (sn.get("title") or "").strip()[:20]
+        if not label or label in seen_concepts:
             continue
-        seen_concepts.add(concept)
-        mastery = max(35, min(95, 85 - idx * 9))
+        seen_concepts.add(label)
         nodes.append({
             "id": f"node-{len(nodes) + 1}",
-            "label": concept,
-            "detail": desc.strip()[:80] or "核心觀念節點",
-            "mastery": mastery,
-            "category": "當前筆記" if idx < len(note_text.splitlines()) else "歷史收藏",
+            "label": label,
+            "detail": (sn.get("raw_text") or "")[:80] or "歷史收藏重點",
+            "mastery": 60,
+            "category": "歷史收藏",
         })
 
     if not nodes:
@@ -480,7 +595,6 @@ def generate_knowledge_graph_api(
             {"id": "node-3", "label": "Feature Toggle", "detail": "控制 ON/OFF 與灰度比例", "mastery": 50, "category": "實驗發布"},
         ]
 
-    # 建立觀念關聯邊（中心主題串聯與相鄰概念延伸）
     for i in range(len(nodes) - 1):
         edges.append({
             "source": nodes[i]["id"],
@@ -494,7 +608,6 @@ def generate_knowledge_graph_api(
             "relation": "架構閉環",
         })
 
-    # 依熟練度低到高產生個人化推薦複習排程
     sorted_for_review = sorted(nodes, key=lambda x: x["mastery"])
     review_intervals = ["今天（優先複習）", "1 天後（間隔強化）", "3 天後（定期回顧）", "7 天後（長期記憶）"]
     review_schedule = []
@@ -523,4 +636,61 @@ def generate_knowledge_graph_api(
         "nodes": nodes,
         "edges": edges,
         "review_schedule": review_schedule,
+    }
+
+
+@app.post("/api/cram-mode")
+def api_quick_cram_mode(
+    payload: Optional[NoteTextRequest] = Body(default=None),
+    auth_ctx: tuple[str, str] = Depends(require_roles(ALLOWED_ROLES)),
+):
+    uid, _ = auth_ctx
+    t0 = time.perf_counter()
+    note_text = (payload.note_text if payload else "").strip()
+
+    summary_points: list[dict[str, str]] = []
+    seen_concepts: set[str] = set()
+
+    if note_text:
+        parsed = note_engine.generate_structured_summary(note_text)
+        for row in parsed.get("rows", []):
+            concept = str(row.get("concept", "")).strip()
+            if concept and concept not in seen_concepts:
+                seen_concepts.add(concept)
+                summary_points.append({"concept": concept, "point": str(row.get("point", "")), "source": "當前筆記"})
+
+    for saved in storage.list_notes(uid)[:6]:
+        for row in saved.get("summary_rows", []):
+            concept = str(row.get("concept", "")).strip()
+            if concept and concept not in seen_concepts:
+                seen_concepts.add(concept)
+                summary_points.append({
+                    "concept": concept,
+                    "point": str(row.get("point", "")),
+                    "source": saved.get("title", "收藏筆記"),
+                })
+
+    bank_items = storage.list_quiz_bank(uid)
+    high_freq_mistakes = sorted(
+        bank_items,
+        key=lambda x: (int(x.get("wrong_count", 0)), int(x.get("id", 0))),
+        reverse=True,
+    )
+
+    latency = (time.perf_counter() - t0) * 1000
+    storage.log_telemetry(
+        uid,
+        "cram_mode_open",
+        is_on("ai_quiz_generator", uid),
+        is_on("ai_structured_summary_v2", uid),
+        latency,
+        200,
+        f"points={len(summary_points)},mistakes={len(high_freq_mistakes)}",
+    )
+    return {
+        "status": "ok",
+        "user_id": uid,
+        "latency_ms": round(latency, 1),
+        "summary_points": summary_points[:10],
+        "high_freq_mistakes": high_freq_mistakes[:8],
     }

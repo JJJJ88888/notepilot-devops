@@ -53,7 +53,6 @@ def _build_minimal_pdf(text: str) -> bytes:
 def test_parse_pptx_docx_and_jpg(monkeypatch, tmp_path):
     _setup_isolated_env(monkeypatch, tmp_path)
 
-    # 1. PPTX
     pptx_buf = io.BytesIO()
     with zipfile.ZipFile(pptx_buf, "w") as zf:
         zf.writestr(
@@ -70,7 +69,6 @@ def test_parse_pptx_docx_and_jpg(monkeypatch, tmp_path):
     assert res_ppt.status_code == 200
     assert "DevSecOps Slide 1" in res_ppt.json()["extracted_text"]
 
-    # 2. DOCX
     docx_buf = io.BytesIO()
     with zipfile.ZipFile(docx_buf, "w") as zf:
         zf.writestr(
@@ -86,7 +84,6 @@ def test_parse_pptx_docx_and_jpg(monkeypatch, tmp_path):
     assert res_doc.status_code == 200
     assert "Feature Toggle Word Note" in res_doc.json()["extracted_text"]
 
-    # 3. JPG 降級模式
     fake_jpg = b"\xff\xd8\xff\xe0\x00\x10JFIF"
     res_jpg = client.post(
         "/api/notes/parse-file",
@@ -176,6 +173,70 @@ def test_flag_off_blocks_and_logs_telemetry(monkeypatch, tmp_path):
     blocked = client.post("/api/notes/quiz", headers=AUTH_HEADERS, json={"note_text": "test", "round": 1})
     assert blocked.status_code == 403
 
-    tel = client.get("/api/telemetry/summary").json()
+    tel = client.get("/api/telemetry/summary", headers=AUTH_HEADERS).json()
     assert tel["quiz_clicks"] == 1
     assert tel["variants"]["OFF"]["blocked_403_count"] == 1
+
+
+def test_cram_mode_and_wrong_count_tracking(monkeypatch, tmp_path):
+    _setup_isolated_env(monkeypatch, tmp_path)
+
+    qb_res = client.post(
+        "/api/quiz-bank",
+        headers=AUTH_HEADERS,
+        json={
+            "note_title": "考前筆記",
+            "questions": [
+                {"question": "簡單題", "options": ["A", "B", "C", "D"], "answer_index": 0, "explanation": "ok"},
+                {"question": "高頻易錯題", "options": ["A", "B", "C", "D"], "answer_index": 1, "explanation": "重點"},
+            ],
+        },
+    )
+    assert qb_res.status_code == 200
+    items = qb_res.json()["items"]
+    hard_id = items[1]["id"]
+
+    for _ in range(2):
+        att = client.post(f"/api/quiz-bank/{hard_id}/attempt", headers=AUTH_HEADERS, json={"is_correct": False})
+        assert att.status_code == 200
+        assert att.json()["item"]["wrong_count"] >= 1
+
+    unauth = client.post("/api/cram-mode", json={"note_text": "測試"})
+    assert unauth.status_code == 401
+
+    cram = client.post(
+        "/api/cram-mode",
+        headers=AUTH_HEADERS,
+        json={"note_text": "RBAC 權限：後端必須驗證 401 與 403。"},
+    )
+    assert cram.status_code == 200
+    data = cram.json()
+    assert len(data["summary_points"]) >= 1
+    assert data["high_freq_mistakes"][0]["question"] == "高頻易錯題"
+    assert data["high_freq_mistakes"][0]["wrong_count"] == 2
+
+
+def test_login_and_admin_only_role_switcher(monkeypatch, tmp_path):
+    _setup_isolated_env(monkeypatch, tmp_path)
+    local_client = TestClient(main.app)
+
+    landing = local_client.get("/")
+    assert landing.status_code == 200
+    assert "登入 NotePilot" in landing.text
+
+    bad_login = local_client.post("/api/auth/login", json={"username": "student-01", "password": "wrong"})
+    assert bad_login.status_code == 401
+
+    stu_login = local_client.post("/api/auth/login", json={"username": "student-01", "password": "note1234"})
+    assert stu_login.status_code == 200
+    stu_home = local_client.get("/")
+    assert stu_home.status_code == 200
+    assert "admin-role-switcher" not in stu_home.text
+    assert "admin-telemetry-panel" not in stu_home.text
+
+    adm_login = local_client.post("/api/auth/login", json={"username": "admin-01", "password": "admin1234"})
+    assert adm_login.status_code == 200
+    adm_home = local_client.get("/")
+    assert adm_home.status_code == 200
+    assert "admin-role-switcher" in adm_home.text
+    assert "admin-telemetry-panel" in adm_home.text
