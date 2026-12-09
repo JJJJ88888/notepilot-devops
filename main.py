@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 import jwt
-from fastapi import Body, Depends, FastAPI, Header, HTTPException, Request, Response, status
+from fastapi import Body, Depends, FastAPI, Header, HTTPException, Request, status
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
@@ -249,11 +249,9 @@ def view_note(
     session_user = _read_session_from_cookie(request)
     is_admin_session = bool(session_user and session_user.get("role") == "admin")
 
-    # 尚未登入且未帶指定查詢參數時，顯示專屬登入介面
     if session_user is None and user_id is None:
         return templates.TemplateResponse(request=request, name="login.html", context={})
 
-    # 若為非管理者登入，禁止透過網址列自行切換為其他身分
     if session_user and not is_admin_session:
         active_uid = session_user["user_id"]
         active_role = session_user["role"]
@@ -556,34 +554,38 @@ def generate_knowledge_graph_api(
     note_text = (payload.note_text if payload else "").strip()
     saved_notes = storage.list_notes(uid)
 
-    raw_lines = [line.strip() for line in note_text.splitlines() if line.strip()]
-    for sn in saved_notes[:5]:
-        title = (sn.get("title") or "").strip()
-        if title:
-            raw_lines.append(f"{title}：{sn.get('raw_text', '')[:60]}")
-
     nodes = []
     edges = []
     seen_concepts = set()
 
-    for idx, line in enumerate(raw_lines[:8]):
-        if "：" in line:
-            concept, desc = line.split("：", 1)
-        elif ":" in line:
-            concept, desc = line.split(":", 1)
-        else:
-            concept, desc = line[:14], line
-        concept = concept.strip()[:20]
-        if not concept or concept in seen_concepts:
+    if note_text:
+        for idx, (concept, desc) in enumerate(note_engine._split_note_facts(note_text)[:8]):
+            label = concept.strip()[:20]
+            if not label or label in seen_concepts:
+                continue
+            seen_concepts.add(label)
+            mastery = max(35, min(95, 85 - idx * 8))
+            nodes.append({
+                "id": f"node-{len(nodes) + 1}",
+                "label": label,
+                "detail": desc.strip()[:90] or "核心觀念節點",
+                "mastery": mastery,
+                "category": "當前筆記",
+            })
+
+    for sn in saved_notes[:4]:
+        if len(nodes) >= 8:
+            break
+        label = (sn.get("title") or "").strip()[:20]
+        if not label or label in seen_concepts:
             continue
-        seen_concepts.add(concept)
-        mastery = max(35, min(95, 85 - idx * 9))
+        seen_concepts.add(label)
         nodes.append({
             "id": f"node-{len(nodes) + 1}",
-            "label": concept,
-            "detail": desc.strip()[:80] or "核心觀念節點",
-            "mastery": mastery,
-            "category": "當前筆記" if idx < len(note_text.splitlines()) else "歷史收藏",
+            "label": label,
+            "detail": (sn.get("raw_text") or "")[:80] or "歷史收藏重點",
+            "mastery": 60,
+            "category": "歷史收藏",
         })
 
     if not nodes:
