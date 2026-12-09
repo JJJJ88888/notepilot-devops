@@ -384,8 +384,11 @@ def parse_uploaded_file(filename: str, raw_bytes: bytes) -> dict[str, Any]:
 def _is_noise_line(line: str) -> bool:
     if len(line) < 4:
         return True
-    noise_keywords = ("資訊管理系", "Information Management Dept", "國立台灣科技大學", "Truth table", "真值表")
-    if any(k in line for k in noise_keywords):
+    # 僅在該句本身就是頁首頁尾或真值表標頭時才過濾，絕不誤殺含「真值表」的正常解釋句
+    header_footers = ("資訊管理系", "Information Management Dept", "國立台灣科技大學")
+    if len(line) < 60 and any(k in line for k in header_footers):
+        return True
+    if re.match(r"^(Truth table|真值表)[\s\(（]", line, re.IGNORECASE) and len(line) < 40:
         return True
     if re.fullmatch(r"[-–•➢\s]*([TFpq\d\s\^\νv⊕→↔﹁\(\)=+]+|Ex|定義|順序|先|後|名稱)[-–\s]*", line, re.IGNORECASE):
         return True
@@ -396,7 +399,20 @@ def _is_noise_line(line: str) -> bool:
 
 def _split_note_facts(note_text: str) -> list[tuple[str, str]]:
     normalized = re.sub(r"\[(PDF 第 \d+ 頁|投影片 \d+)\]", "", note_text)
-    raw_lines = [_clean_slide_line(ln) for ln in normalized.splitlines()]
+
+    # 先依換行切分，若單行過長且含句號/驚嘆號/問號（例如一整段貼在一起），先按句號拆開
+    raw_lines: list[str] = []
+    for ln in normalized.splitlines():
+        cleaned_ln = _clean_slide_line(ln)
+        if not cleaned_ln:
+            continue
+        if len(cleaned_ln) > 60 and re.search(r"[。！？!?]", cleaned_ln):
+            for seg in re.split(r"[。！？!?]+", cleaned_ln):
+                seg = seg.strip()
+                if seg:
+                    raw_lines.append(seg)
+        else:
+            raw_lines.append(cleaned_ln)
 
     meaningful_lines: list[str] = []
     pending_heading = ""
@@ -620,7 +636,6 @@ def answer_highlighted_text(selected_text: str, full_note: str, user_question: s
     if raw_llm:
         return {"answer": raw_llm, "mode": provider, "degraded": False}
 
-    # 1. 優先比對內建助教知識庫（離散數學 + DevSecOps 概念秒出自然白話詳解與具體例子！）
     lower_snip = snippet.lower()
     for triggers, core_desc, example_desc in BUILTIN_TUTOR_KB:
         if any(t in lower_snip for t in triggers):
@@ -630,7 +645,6 @@ def answer_highlighted_text(selected_text: str, full_note: str, user_question: s
                 "degraded": True,
             }
 
-    # 2. 針對其他自訂文字，依全文脈絡自然組織回答
     facts = _split_note_facts(full_note)
     keywords = [k for k in re.findall(r"[A-Za-z0-9_\-→↔⊕\^]+|[\u4e00-\u9fff]{2,6}", snippet) if len(k) >= 2]
     matched = [(c, p) for c, p in facts if any(k.lower() in c.lower() or k.lower() in p.lower() for k in keywords[:3])]
