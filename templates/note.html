@@ -155,7 +155,10 @@
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
           <div>
             <label class="block text-[11px] font-semibold text-slate-500 mb-1">筆記標題</label>
-            <input id="note-title-input" type="text" value="DevSecOps 與 HDD 核心重點"
+            <input id="note-title-input" type="text" value=""
+              placeholder="請輸入筆記標題"
+              onfocus="this.placeholder=''"
+              onblur="if(!this.value) this.placeholder='請輸入筆記標題'"
               class="w-full rounded-xl border border-slate-300 px-3 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500" />
           </div>
           <div>
@@ -184,9 +187,9 @@
 
         <textarea id="raw-note-input" rows="10"
           class="w-full rounded-xl border border-slate-300 bg-slate-50/60 p-3 text-xs sm:text-sm text-slate-700 leading-relaxed focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:bg-white"
-          placeholder="貼上或上傳筆記內容...">持續整合（CI）：每次發起 Pull Request 自動執行語法檢查與單元測試，確保主分支可隨時部署。
-最小權限原則：後端 API 必須強制驗證使用者身分（401）與角色權限（403），不可只依賴前端隱藏按鈕。
-假設驅動開發（HDD）：透過 Feature Toggle 控制功能 ON/OFF 與灰度比例（Rollout），搭配成功指標與護欄指標驗證功能成效。</textarea>
+          placeholder="請輸入文字"
+          onfocus="this.placeholder=''"
+          onblur="if(!this.value) this.placeholder='請輸入文字'"></textarea>
 
         <div class="flex flex-wrap gap-2">
           <button id="btn-save-note" type="button" onclick="saveNoteToFolder()"
@@ -231,7 +234,7 @@
                 <tbody id="summary-table-body" class="divide-y divide-slate-200 text-slate-700">
                   <tr>
                     <td class="px-4 py-2.5 font-semibold text-slate-900">尚未生成</td>
-                    <td class="px-4 py-2.5 text-slate-500">請點擊右上角「✨ 依筆記動態整理重點」，系統將解析左側真實筆記生成對比表！</td>
+                    <td class="px-4 py-2.5 text-slate-500">請輸入文字或上傳檔案後，點擊「✨ 依筆記動態整理重點」！</td>
                   </tr>
                 </tbody>
               </table>
@@ -954,7 +957,7 @@
           ansBox.innerHTML = renderErrorAlert(res.status, data.detail || "請先切換為合法登入身分");
           return;
         }
-        ansBox.textContent = data.answer + (data.degraded ? "\n（註：目前為本地智慧解析降級回答）" : "");
+        ansBox.textContent = data.answer + (data.degraded ? "\n（註：目前為內建助教離線模式）" : "");
         loadTelemetry();
       } finally {
         btn.textContent = "送出詢問";
