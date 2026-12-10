@@ -146,7 +146,6 @@
 
     <!-- ==================== TAB 1: 學習介面 ==================== -->
     <section id="tab-learn" class="grid grid-cols-1 lg:grid-cols-12 gap-6">
-      <!-- 左欄：專注於原始筆記輸入與上傳 -->
       <div class="lg:col-span-5 bg-white border border-slate-200 rounded-2xl p-5 shadow-xs space-y-4">
         <div class="flex items-center justify-between">
           <h2 class="text-base font-bold text-slate-900">📝 筆記輸入與多格式解析</h2>
@@ -167,7 +166,6 @@
             <select id="folder-select"
               class="w-full rounded-xl border border-slate-300 px-2.5 py-1.5 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500">
               <option value="預設資料夾">預設資料夾</option>
-              <option value="DevSecOps 期中複習">DevSecOps 期中複習</option>
               <option value="重要考點收藏">重要考點收藏</option>
             </select>
           </div>
@@ -197,7 +195,6 @@
         </p>
       </div>
 
-      <!-- 右欄：AI 結構化筆記摘要（含收藏整理後筆記）+ 3 題小測驗 -->
       <div class="lg:col-span-7 space-y-5">
         <div class="bg-white border border-slate-200 rounded-2xl p-5 shadow-xs">
           <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
@@ -248,7 +245,7 @@
             <p class="text-xs font-semibold text-slate-500 mb-2">變體 A（OFF）：一般文字摘要（結構化摘要功能已關閉）</p>
             <div class="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-2">
               <p id="plain-summary-preview" class="text-xs sm:text-sm text-slate-700 leading-relaxed">
-                目前 `ai_structured_summary_v2` 為 OFF，僅顯示一般純文字預覽模式。
+                目前 <code>ai_structured_summary_v2</code> 為 OFF，僅顯示一般純文字預覽模式。
               </p>
               <button type="button" onclick="generateSummary()"
                 class="px-3 py-1.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-xs font-medium text-slate-700 cursor-pointer">
@@ -285,7 +282,7 @@
             </div>
           {% else %}
             <div class="bg-slate-50 border border-dashed border-slate-300 rounded-xl p-4 text-center space-y-2">
-              <p class="text-xs sm:text-sm font-medium text-slate-600">目前 `ai_quiz_generator` 開關為 OFF，已隱藏測驗生成功能。</p>
+              <p class="text-xs sm:text-sm font-medium text-slate-600">目前 <code>ai_quiz_generator</code> 開關為 OFF，已隱藏測驗生成功能。</p>
               <button type="button" onclick="generateQuiz(false)"
                 class="px-3.5 py-1.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-xs font-medium text-slate-700 cursor-pointer">
                 🧪 QA 測試：模擬直接呼叫測驗 API（預期回傳 403 並寫入 Telemetry）
@@ -542,6 +539,7 @@
           ? "px-4 py-2 rounded-xl text-sm font-bold transition cursor-pointer bg-indigo-600 text-white shadow-xs"
           : "px-4 py-2 rounded-xl text-sm font-bold transition cursor-pointer bg-white text-slate-600 border border-slate-200 hover:bg-slate-100";
       });
+      if (tab === "learn") refreshFolderOptions();
       if (tab === "folders") loadFoldersAndNotes();
       if (tab === "quizbank") loadQuizBank();
       if (tab === "kg") generateKnowledgeGraph();
@@ -721,7 +719,6 @@
         return;
       }
 
-      // 若還沒整理重點（且 summary_v2 為 ON），先自動幫使用者整理出結構化筆記再收藏！
       if (isSummaryV2On && currentSummaryRows.length === 0) {
         const ok = await generateSummary();
         if (!ok) return;
@@ -777,18 +774,25 @@
       ]);
       const fData = await fRes.json();
       const nData = await nRes.json();
+      const allFolders = fData.folders || [];
 
       fContainer.innerHTML = `
         <button type="button" onclick="selectFolder('ALL')"
           class="w-full text-left px-3 py-2 rounded-xl text-xs font-bold flex justify-between cursor-pointer ${activeFolderFilter === 'ALL' ? 'bg-indigo-50 text-indigo-700 border border-indigo-200' : 'hover:bg-slate-100 text-slate-700'}">
           <span>📂 全部整理筆記</span>
         </button>
-      ` + (fData.folders || []).map(f => `
-        <button type="button" onclick="selectFolder('${escapeHtml(f.name)}')"
-          class="w-full text-left px-3 py-2 rounded-xl text-xs font-semibold flex justify-between cursor-pointer ${activeFolderFilter === f.name ? 'bg-indigo-50 text-indigo-700 border border-indigo-200' : 'hover:bg-slate-100 text-slate-700'}">
-          <span>📁 ${escapeHtml(f.name)}</span>
-          <span class="px-2 py-0.5 rounded-full bg-slate-200 text-slate-700 text-[10px]">${f.note_count}</span>
-        </button>
+      ` + allFolders.map(f => `
+        <div class="flex items-center gap-1">
+          <button type="button" onclick="selectFolder('${escapeHtml(f.name)}')"
+            class="flex-1 text-left px-3 py-2 rounded-xl text-xs font-semibold flex justify-between items-center cursor-pointer ${activeFolderFilter === f.name ? 'bg-indigo-50 text-indigo-700 border border-indigo-200' : 'hover:bg-slate-100 text-slate-700'}">
+            <span>📁 ${escapeHtml(f.name)}</span>
+            <span class="px-2 py-0.5 rounded-full bg-slate-200 text-slate-700 text-[10px]">${f.note_count}</span>
+          </button>
+          ${f.name !== '預設資料夾' ? `
+            <button type="button" onclick="deleteFolder('${escapeHtml(f.name)}')" title="刪除此資料夾"
+              class="px-2 py-1.5 rounded-lg text-[11px] text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer">✕</button>
+          ` : ''}
+        </div>
       `).join("");
 
       const notes = nData.notes || [];
@@ -805,10 +809,16 @@
               <h3 class="text-sm font-bold text-slate-900">${escapeHtml(n.title)}</h3>
               <span class="text-[11px] text-slate-500">· ${escapeHtml(n.folder_name)}</span>
             </div>
-            <button type="button" onclick="deleteNote(${n.id})" class="text-xs text-rose-600 hover:underline cursor-pointer">刪除</button>
+            <div class="flex items-center gap-2">
+              <label class="text-[11px] text-slate-500">移動至：</label>
+              <select onchange="moveNoteToFolder(${n.id}, this.value)"
+                class="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 cursor-pointer">
+                ${allFolders.map(f => `<option value="${escapeHtml(f.name)}" ${f.name === n.folder_name ? 'selected' : ''}>${escapeHtml(f.name)}</option>`).join("")}
+              </select>
+              <button type="button" onclick="deleteNote(${n.id})" class="text-xs text-rose-600 hover:underline cursor-pointer ml-1">刪除</button>
+            </div>
           </div>
 
-          <!-- 優先顯示整理後的結構化重點表格 -->
           ${(n.summary_rows && n.summary_rows.length) ? `
             <div class="overflow-x-auto rounded-lg border border-slate-200 bg-white">
               <table class="w-full text-xs text-left">
@@ -843,6 +853,21 @@
       loadFoldersAndNotes();
     }
 
+    async function moveNoteToFolder(noteId, targetFolder) {
+      const res = await fetch(`/api/notes/${noteId}/move`, {
+        method: "PATCH",
+        headers: buildAuthHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ folder_name: targetFolder }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.detail || "移動失敗", "error");
+        return;
+      }
+      showToast(`已將筆記移動至「${targetFolder}」！`, "success");
+      loadFoldersAndNotes();
+    }
+
     async function createNewFolder() {
       const input = document.getElementById("new-folder-input");
       const name = input.value.trim();
@@ -861,6 +886,19 @@
       showToast(`已建立資料夾「${name}」`, "success");
       refreshFolderOptions();
       loadFoldersAndNotes();
+    }
+
+    async function deleteFolder(folderName) {
+      const res = await fetch(`/api/folders/${encodeURIComponent(folderName)}`, {
+        method: "DELETE",
+        headers: buildAuthHeaders(),
+      });
+      if (res.ok) {
+        if (activeFolderFilter === folderName) activeFolderFilter = "ALL";
+        showToast(`已刪除資料夾「${folderName}」（其中筆記已移回預設資料夾）`, "info");
+        refreshFolderOptions();
+        loadFoldersAndNotes();
+      }
     }
 
     async function deleteNote(id) {
