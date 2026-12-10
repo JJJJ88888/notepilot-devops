@@ -131,6 +131,8 @@ def test_folders_notes_quiz_bank_and_highlight_ai(monkeypatch, tmp_path):
 
     f_res = client.post("/api/folders", headers=AUTH_HEADERS, json={"name": "期末衝刺"})
     assert f_res.status_code == 200
+    folder_names = [f["name"] for f in client.get("/api/folders", headers=AUTH_HEADERS).json()["folders"]]
+    assert "DevSecOps 期中複習" not in folder_names
 
     n_res = client.post(
         "/api/notes",
@@ -140,10 +142,15 @@ def test_folders_notes_quiz_bank_and_highlight_ai(monkeypatch, tmp_path):
             "raw_text": "SQLite 輕量儲存與反白問 AI 測試",
             "source_type": "text",
             "summary_rows": [{"concept": "SQLite", "point": "單檔儲存"}],
-            "folder_name": "期末衝刺",
+            "folder_name": "預設資料夾",
         },
     )
     assert n_res.status_code == 200
+    note_id = n_res.json()["note"]["id"]
+
+    move_res = client.patch(f"/api/notes/{note_id}/move", headers=AUTH_HEADERS, json={"folder_name": "期末衝刺"})
+    assert move_res.status_code == 200
+    assert move_res.json()["note"]["folder_name"] == "期末衝刺"
     notes = client.get("/api/notes?folder_name=期末衝刺", headers=AUTH_HEADERS).json()["notes"]
     assert len(notes) == 1
 
