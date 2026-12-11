@@ -126,6 +126,31 @@ def test_dynamic_summary_and_quiz_regeneration(monkeypatch, tmp_path):
     assert q1.json()["questions"][0]["question"] != q2.json()["questions"][0]["question"]
 
 
+def test_only_default_folder_is_auto_created(monkeypatch, tmp_path):
+    _setup_isolated_env(monkeypatch, tmp_path)
+
+    with storage.get_connection() as conn:
+        storage.ensure_default_folders("student-01")
+        storage.create_folder("student-01", "重要考點收藏")
+        conn.execute(
+            """
+            INSERT INTO notes
+            (user_id, title, raw_text, source_type, summary_json, folder_name, tags_json, knowledge_graph_json, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            ("student-01", "舊筆記", "保留的內容", "text", "[]", "重要考點收藏", "[]", "{}", "2026-01-01"),
+        )
+        conn.commit()
+
+    storage.ensure_default_folders("student-01")
+    folders = client.get("/api/folders", headers=AUTH_HEADERS).json()["folders"]
+    folder_names = [folder["name"] for folder in folders]
+    assert "預設資料夾" in folder_names
+    assert "重要考點收藏" not in folder_names
+    notes = client.get("/api/notes?folder_name=預設資料夾", headers=AUTH_HEADERS).json()["notes"]
+    assert any(note["title"] == "舊筆記" for note in notes)
+
+
 def test_folders_notes_quiz_bank_and_highlight_ai(monkeypatch, tmp_path):
     _setup_isolated_env(monkeypatch, tmp_path)
 
@@ -143,6 +168,11 @@ def test_folders_notes_quiz_bank_and_highlight_ai(monkeypatch, tmp_path):
             "source_type": "text",
             "summary_rows": [{"concept": "SQLite", "point": "單檔儲存"}],
             "folder_name": "預設資料夾",
+            "knowledge_graph": {
+                "nodes": [{"id": "node-1", "label": "SQLite", "detail": "單檔儲存", "mastery": 80, "category": "當前筆記"}],
+                "edges": [],
+                "review_schedule": [{"concept": "SQLite", "mastery": 80, "when": "今天", "action": "複習 SQLite"}],
+            },
         },
     )
     assert n_res.status_code == 200
@@ -153,6 +183,10 @@ def test_folders_notes_quiz_bank_and_highlight_ai(monkeypatch, tmp_path):
     assert move_res.json()["note"]["folder_name"] == "期末衝刺"
     notes = client.get("/api/notes?folder_name=期末衝刺", headers=AUTH_HEADERS).json()["notes"]
     assert len(notes) == 1
+    assert notes[0]["knowledge_graph"]["nodes"][0]["label"] == "SQLite"
+    refreshed_note = client.post(f"/api/notes/{note_id}/refresh", headers=AUTH_HEADERS)
+    assert refreshed_note.status_code == 200
+    assert len(refreshed_note.json()["note"]["summary_rows"]) >= 1
 
     ask_res = client.post(
         "/api/ai/ask-selection",
@@ -168,11 +202,30 @@ def test_folders_notes_quiz_bank_and_highlight_ai(monkeypatch, tmp_path):
         json={
             "note_title": "Week 12 筆記",
             "questions": [{"question": "Q1", "options": ["A", "B", "C", "D"], "answer_index": 0, "explanation": "ok"}],
+            "folder_name": "期末衝刺",
         },
     )
     assert qb_res.status_code == 200
     assert qb_res.json()["added_count"] == 1
     assert len(client.get("/api/quiz-bank", headers=AUTH_HEADERS).json()["items"]) == 1
+    assert len(client.get("/api/quiz-bank?folder_name=期末衝刺", headers=AUTH_HEADERS).json()["items"]) == 1
+    assert len(client.get("/api/quiz-bank?folder_name=預設資料夾", headers=AUTH_HEADERS).json()["items"]) == 0
+
+    graph = client.post(
+        "/api/knowledge-graph",
+        headers=AUTH_HEADERS,
+        json={"note_text": "", "folder_name": "期末衝刺"},
+    )
+    assert graph.status_code == 200
+    assert any(node["label"] == "Week 12 筆記" for node in graph.json()["nodes"])
+
+    cram = client.post(
+        "/api/cram-mode",
+        headers=AUTH_HEADERS,
+        json={"note_text": "", "folder_name": "期末衝刺"},
+    )
+    assert cram.status_code == 200
+    assert any("SQLite" in str(point["concept"]) or "SQLite" in str(point["point"]) for point in cram.json()["summary_points"])
 
 
 def test_flag_off_blocks_and_logs_telemetry(monkeypatch, tmp_path):
@@ -183,6 +236,183 @@ def test_flag_off_blocks_and_logs_telemetry(monkeypatch, tmp_path):
     tel = client.get("/api/telemetry/summary", headers=AUTH_HEADERS).json()
     assert tel["quiz_clicks"] == 1
     assert tel["variants"]["OFF"]["blocked_403_count"] == 1
+
+
+def test_summary_uses_content_density(monkeypatch, tmp_path):
+    _setup_isolated_env(monkeypatch, tmp_path)
+
+    short_summary = client.post(
+        "/api/notes/summary-v2",
+        headers=AUTH_HEADERS,
+        json={"note_text": "SQLite 是單檔資料庫。適合輕量應用與測試。"},
+    )
+    assert short_summary.status_code == 200
+    assert len(short_summary.json()["rows"]) <= 3
+
+    long_note = "\n".join([
+        f"核心概念 {i}：相關考點內容包含定義、用途與實際應用。"
+        for i in range(1, 13)
+    ])
+    long_summary = client.post(
+        "/api/notes/summary-v2",
+        headers=AUTH_HEADERS,
+        json={"note_text": long_note},
+    )
+    assert long_summary.status_code == 200
+    assert len(long_summary.json()["rows"]) <= 10
+
+
+def test_slide_progress_lines_are_not_summary_concepts(monkeypatch, tmp_path):
+    _setup_isolated_env(monkeypatch, tmp_path)
+
+    slide_note = """
+[投影片 291 步驟 09 / 9]
+步驟 04 / 13
+閱讀 Wireshark Certified Analyst 說明
+安裝 Wireshark
+官方下載 https://www.wireshark.org/download.html
+"""
+    summary = client.post(
+        "/api/notes/summary-v2",
+        headers=AUTH_HEADERS,
+        json={"note_text": slide_note},
+    )
+    assert summary.status_code == 200
+    concepts = [row["concept"] for row in summary.json()["rows"]]
+    tags = summary.json()["tags"]
+    assert all("步驟" not in concept for concept in concepts)
+    assert all("步驟" not in tag for tag in tags)
+    assert all("投影片" not in tag for tag in tags)
+    assert all("https://" not in tag.lower() for tag in tags)
+
+
+def test_folder_graph_updates_from_saved_summary_rows(monkeypatch, tmp_path):
+    _setup_isolated_env(monkeypatch, tmp_path)
+
+    empty_graph = client.post(
+        "/api/knowledge-graph",
+        headers=AUTH_HEADERS,
+        json={"note_text": "", "folder_name": "預設資料夾"},
+    )
+    assert empty_graph.status_code == 200
+    assert empty_graph.json()["empty"] is True
+    assert empty_graph.json()["nodes"] == []
+
+    client.post(
+        "/api/notes",
+        headers=AUTH_HEADERS,
+        json={
+            "title": "資網安裝筆記",
+            "raw_text": "安裝 Wireshark 並設定介面。",
+            "source_type": "text",
+            "summary_rows": [
+                {"concept": "Wireshark 安裝", "point": "下載並安裝 Wireshark"},
+                {"concept": "介面設定", "point": "選擇需要擷取封包的網路介面"},
+            ],
+            "folder_name": "資網",
+        },
+    )
+
+    graph = client.post(
+        "/api/knowledge-graph",
+        headers=AUTH_HEADERS,
+        json={"note_text": "", "folder_name": "資網"},
+    )
+    assert graph.status_code == 200
+    labels = [node["label"] for node in graph.json()["nodes"]]
+    assert "Wireshark 安裝" in labels
+    assert "介面設定" in labels
+
+
+def test_knowledge_graph_mastery_uses_quiz_error_rate(monkeypatch, tmp_path):
+    _setup_isolated_env(monkeypatch, tmp_path)
+
+    graph_before = client.post(
+        "/api/knowledge-graph",
+        headers=AUTH_HEADERS,
+        json={"note_text": "SQLite：單檔資料庫。RBAC：驗證權限。", "folder_name": "ALL"},
+    )
+    assert graph_before.status_code == 200
+    sqlite_node = next(node for node in graph_before.json()["nodes"] if "SQLite" in node["label"])
+    assert sqlite_node["mastery"] == 0
+
+    qb_res = client.post(
+        "/api/quiz-bank",
+        headers=AUTH_HEADERS,
+        json={
+            "note_title": "SQLite 筆記",
+            "folder_name": "預設資料夾",
+            "questions": [
+                {"question": "SQLite 儲存方式為何？", "options": ["單檔", "多伺服器", "雲端", "記憶體"], "answer_index": 0, "explanation": "SQLite 是單檔資料庫"}
+            ],
+        },
+    )
+    item = qb_res.json()["items"][0]
+
+    client.post(f"/api/quiz-bank/{item['id']}/attempt", headers=AUTH_HEADERS, json={"is_correct": False})
+    client.post(f"/api/quiz-bank/{item['id']}/attempt", headers=AUTH_HEADERS, json={"is_correct": True})
+
+    graph_after = client.post(
+        "/api/knowledge-graph",
+        headers=AUTH_HEADERS,
+        json={"note_text": "SQLite：單檔資料庫。RBAC：驗證權限。", "folder_name": "ALL"},
+    )
+    sqlite_node = next(node for node in graph_after.json()["nodes"] if "SQLite" in node["label"])
+    assert sqlite_node["mastery"] == 50
+
+
+def test_concept_tags_and_mistake_mastery(monkeypatch, tmp_path):
+    _setup_isolated_env(monkeypatch, tmp_path)
+
+    summary = client.post(
+        "/api/notes/summary-v2",
+        headers=AUTH_HEADERS,
+        json={"note_text": "Feature Toggle 控制功能 ON/OFF。RBAC 驗證 401 與 403 權限。"},
+    )
+    assert summary.status_code == 200
+    assert len(summary.json()["tags"]) >= 1
+    assert not {"Q1", "Round", "在筆記中", "核心內涵為", "符號為"} & set(summary.json()["tags"])
+
+    qb_res = client.post(
+        "/api/quiz-bank",
+        headers=AUTH_HEADERS,
+        json={
+            "note_title": "權限筆記",
+            "questions": [
+                {"question": "RBAC 驗證什麼？", "options": ["A", "B", "C", "D"], "answer_index": 0, "explanation": "驗證 401 與 403"}
+            ],
+        },
+    )
+    assert qb_res.status_code == 200
+    item = qb_res.json()["items"][0]
+    assert len(item["tags"]) >= 1
+    assert not {"Q1", "Round", "在筆記中", "核心內涵為", "符號為"} & set(item["tags"])
+
+    with storage.get_connection() as conn:
+        conn.execute(
+            "UPDATE quiz_bank SET tags_json = ? WHERE id = ?",
+            (json.dumps(["Q1", "Round", "在筆記中", "RBAC"]), item["id"]),
+        )
+        conn.commit()
+    refreshed = client.get("/api/quiz-bank", headers=AUTH_HEADERS).json()["items"]
+    refreshed_item = next(row for row in refreshed if row["id"] == item["id"])
+    assert not {"Q1", "Round", "在筆記中"} & set(refreshed_item["tags"])
+
+    first = client.post(f"/api/quiz-bank/{item['id']}/attempt", headers=AUTH_HEADERS, json={"is_correct": True})
+    assert first.status_code == 200
+    assert first.json()["item"]["correct_streak"] == 1
+    assert first.json()["item"]["mastered"] is False
+
+    second = client.post(f"/api/quiz-bank/{item['id']}/attempt", headers=AUTH_HEADERS, json={"is_correct": True})
+    assert second.status_code == 200
+    assert second.json()["item"]["mastered"] is True
+    retained = client.get("/api/quiz-bank", headers=AUTH_HEADERS).json()["items"]
+    assert len(retained) == 1
+    assert retained[0]["mastered"] == 1
+
+    wrong_again = client.post(f"/api/quiz-bank/{item['id']}/attempt", headers=AUTH_HEADERS, json={"is_correct": False})
+    assert wrong_again.status_code == 200
+    assert wrong_again.json()["item"]["mastered"] is False
 
 
 def test_cram_mode_and_wrong_count_tracking(monkeypatch, tmp_path):
