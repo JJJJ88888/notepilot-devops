@@ -71,6 +71,10 @@ class FolderCreateRequest(BaseModel):
     name: str
 
 
+class MoveNoteRequest(BaseModel):
+    folder_name: str
+
+
 class SaveNoteRequest(BaseModel):
     title: str
     raw_text: str
@@ -446,6 +450,20 @@ def api_create_folder(
     return {"status": "ok", "folder": folder}
 
 
+@app.delete("/api/folders/{folder_name}")
+def api_delete_folder(
+    folder_name: str,
+    auth_ctx: tuple[str, str] = Depends(require_roles(ALLOWED_ROLES)),
+):
+    uid, _ = auth_ctx
+    if folder_name.strip() == "預設資料夾":
+        raise HTTPException(status_code=400, detail="預設資料夾不可刪除。")
+    deleted = storage.delete_folder(uid, folder_name)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="找不到該資料夾。")
+    return {"status": "ok"}
+
+
 @app.get("/api/notes")
 def api_list_notes(
     folder_name: Optional[str] = None,
@@ -472,6 +490,19 @@ def api_save_note(
         folder_name=payload.folder_name,
     )
     return {"status": "ok", "note": note}
+
+
+@app.patch("/api/notes/{note_id}/move")
+def api_move_note(
+    note_id: int,
+    payload: MoveNoteRequest,
+    auth_ctx: tuple[str, str] = Depends(require_roles(ALLOWED_ROLES)),
+):
+    uid, _ = auth_ctx
+    moved = storage.move_note_to_folder(uid, note_id, payload.folder_name)
+    if not moved:
+        raise HTTPException(status_code=404, detail="找不到該筆記或無權移動。")
+    return {"status": "ok", "note": moved}
 
 
 @app.delete("/api/notes/{note_id}")

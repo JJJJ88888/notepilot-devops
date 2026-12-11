@@ -6,7 +6,7 @@ from typing import Any, Optional
 
 DB_PATH = Path(__file__).resolve().parent / "notepilot.db"
 
-DEFAULT_FOLDERS = ["預設資料夾", "DevSecOps 期中複習", "重要考點收藏"]
+DEFAULT_FOLDERS = ["預設資料夾", "重要考點收藏"]
 
 
 def _utc_now() -> str:
@@ -87,6 +87,16 @@ def ensure_default_folders(user_id: str, db_path: Optional[Path] = None) -> None
     init_db(db_path)
     now = _utc_now()
     with get_connection(db_path) as conn:
+        conn.execute(
+            """
+            DELETE FROM folders
+            WHERE user_id = ? AND name = 'DevSecOps 期中複習'
+              AND NOT EXISTS (
+                  SELECT 1 FROM notes WHERE notes.user_id = folders.user_id AND notes.folder_name = 'DevSecOps 期中複習'
+              )
+            """,
+            (user_id,),
+        )
         for folder in DEFAULT_FOLDERS:
             conn.execute(
                 "INSERT OR IGNORE INTO folders (user_id, name, created_at) VALUES (?, ?, ?)",
@@ -131,6 +141,24 @@ def create_folder(user_id: str, name: str, db_path: Optional[Path] = None) -> di
     return dict(row)
 
 
+def delete_folder(user_id: str, folder_name: str, db_path: Optional[Path] = None) -> bool:
+    clean_name = folder_name.strip()
+    if not clean_name or clean_name == "預設資料夾":
+        return False
+    ensure_default_folders(user_id, db_path)
+    with get_connection(db_path) as conn:
+        conn.execute(
+            "UPDATE notes SET folder_name = '預設資料夾' WHERE user_id = ? AND folder_name = ?",
+            (user_id, clean_name),
+        )
+        cur = conn.execute(
+            "DELETE FROM folders WHERE user_id = ? AND name = ?",
+            (user_id, clean_name),
+        )
+        conn.commit()
+        return cur.rowcount > 0
+
+
 def save_note(
     user_id: str,
     title: str,
@@ -172,6 +200,31 @@ def save_note(
         "folder_name": target_folder,
         "created_at": now,
     }
+
+
+def move_note_to_folder(
+    user_id: str,
+    note_id: int,
+    target_folder: str,
+    db_path: Optional[Path] = None,
+) -> Optional[dict[str, Any]]:
+    clean_folder = target_folder.strip() or "預設資料夾"
+    create_folder(user_id, clean_folder, db_path)
+    with get_connection(db_path) as conn:
+        cur = conn.execute(
+            "UPDATE notes SET folder_name = ? WHERE id = ? AND user_id = ?",
+            (clean_folder, note_id, user_id),
+        )
+        conn.commit()
+        if cur.rowcount == 0:
+            return None
+        row = conn.execute(
+            "SELECT * FROM notes WHERE id = ? AND user_id = ?",
+            (note_id, user_id),
+        ).fetchone()
+    item = dict(row)
+    item["summary_rows"] = json.loads(item.pop("summary_json", "[]"))
+    return item
 
 
 def list_notes(
