@@ -384,6 +384,12 @@ def parse_uploaded_file(filename: str, raw_bytes: bytes) -> dict[str, Any]:
 def _is_noise_line(line: str) -> bool:
     if len(line) < 4:
         return True
+    if re.search(r"(步驟|第\s*[一二三四五六七八九十\d]+)", line, re.IGNORECASE) and re.search(r"\d+\s*/\s*\d+", line):
+        return True
+    if re.search(r"\b\d+\s*/\s*\d+\b", line):
+        return True
+    if re.search(r"(投影片|投影頁|PDF 第)\s*\d+", line):
+        return True
     # 僅在該句本身就是頁首頁尾或真值表標頭時才過濾，絕不誤殺含「真值表」的正常解釋句
     header_footers = ("資訊管理系", "Information Management Dept", "國立台灣科技大學")
     if len(line) < 60 and any(k in line for k in header_footers):
@@ -476,13 +482,40 @@ def _split_note_facts(note_text: str) -> list[tuple[str, str]]:
     return facts
 
 
+def _clean_summary_rows(rows: list[dict[str, str]]) -> list[dict[str, str]]:
+    cleaned: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for row in rows:
+        concept = str(row.get("concept", "")).strip()
+        point = str(row.get("point", "")).strip()
+        key = concept.lower()
+        if (
+            not concept
+            or len(concept) < 2
+            or key in {"http", "https", "www", "網址", "連結"}
+            or re.search(r"(步驟|投影片|投影頁|pdf 第).*(\d+\s*/\s*\d+|\d+)", concept)
+            or re.search(r"\b\d+\s*/\s*\d+\b", concept)
+            or re.search(r"https?://|^www\.", concept, re.IGNORECASE)
+            or re.fullmatch(r"[\d\s./：:]+", concept)
+            or key in seen
+        ):
+            continue
+        seen.add(key)
+        cleaned.append({"concept": concept[:40], "point": point[:300]})
+    return cleaned
+
+
 def generate_structured_summary(note_text: str) -> dict[str, Any]:
     clean_note = note_text.strip()
     if not clean_note:
         raise ValueError("請先輸入或上傳筆記內容。")
 
+    char_count = len(clean_note)
+    desired_max = 3 if char_count < 180 else 6 if char_count < 900 else 10
     prompt = (
-        "你是一位專業的資管與理工科助教，請將以下課堂筆記整理為 4 至 8 條最精華的「核心概念 + 考點與重點整理」。\n"
+        "你是一位專業的資管與理工科助教，請依筆記的資訊密度自行決定最精華的核心概念數量，不要湊滿固定數量。\n"
+        f"只保留真正獨立且有考點價值的項目；內容較短時可以只輸出 1 至 3 項，較長時最多輸出 {desired_max} 項。\n"
+        "若只有一個核心概念，就只輸出一項。若多個項目重複，請合併，不要列出頁碼、步驟編號、網址或操作進度。\n"
         "請忽略頁首頁尾與無意義符號，輸出嚴格 JSON 格式：{\"rows\": [{\"concept\": \"簡短概念名稱\", \"point\": \"精準一句話重點\"}]}，使用繁體中文。\n\n"
         f"筆記內容：\n{clean_note[:4500]}"
     )
@@ -493,8 +526,12 @@ def generate_structured_summary(note_text: str) -> dict[str, Any]:
             rows = parsed.get("rows", [])
             if isinstance(rows, list) and rows:
                 label = "Gemini AI" if provider == "gemini" else "OpenAI"
+                clean_rows = _clean_summary_rows([
+                    {"concept": str(r.get("concept", "重點")), "point": str(r.get("point", ""))}
+                    for r in rows[:desired_max]
+                ])
                 return {
-                    "rows": [{"concept": str(r.get("concept", "重點")), "point": str(r.get("point", ""))} for r in rows[:8]],
+                    "rows": clean_rows,
                     "mode": provider,
                     "degraded": False,
                     "notice": f"已透過 {label} 動態萃取高品質結構化考點。",
@@ -503,13 +540,65 @@ def generate_structured_summary(note_text: str) -> dict[str, Any]:
             pass
 
     facts = _split_note_facts(clean_note)
-    rows = [{"concept": c, "point": p} for c, p in facts[:8]]
+    facts_limit = 3 if char_count < 180 else 6 if char_count < 900 else 10
+    rows = [{"concept": c, "point": p} for c, p in facts[:facts_limit]]
+    rows = _clean_summary_rows(rows)
     return {
         "rows": rows,
         "mode": "local_smart_parser",
         "degraded": True,
         "notice": "已使用 NotePilot 內建智慧解析引擎動態整理考點（離線安全模式）。",
     }
+
+
+def generate_concept_tags(text: str, summary_rows: list[dict[str, str]] | None = None, limit: int = 6) -> list[str]:
+    tags: list[str] = []
+    seen: set[str] = set()
+    stop_tags = {
+        "q1", "q2", "q3", "round", "在筆記中", "核心內涵為", "核心重點即為",
+        "符號為", "根據筆記", "筆記中", "對應筆記", "課程筆記重點",
+        "下列", "何者", "敘述", "選項", "說明", "內容", "之一",
+        "一般摘要", "重點", "概念名稱", "考點與重點整理",
+        "http", "https", "www", "網址", "連結",
+    }
+    def is_meaningless_tag(clean: str) -> bool:
+        key = clean.lower()
+        return (
+            re.fullmatch(r"\d+", key) is not None
+            or re.search(r"(步驟|投影片|投影頁|pdf 第).*\d+", key) is not None
+            or re.search(r"\b\d+\s*/\s*\d+\b", key) is not None
+            or re.fullmatch(r"第?\s*\d+\s*(頁|步驟)?", key) is not None
+        )
+
+    for row in summary_rows or []:
+        concept = str(row.get("concept", "")).strip()
+        candidates = [concept]
+        candidates.extend(re.findall(r"[A-Za-z][A-Za-z0-9_\-]{1,19}|[\u4e00-\u9fff]{2,12}", concept))
+        for candidate in candidates:
+            clean = candidate.strip(" ，、。；;:.")
+            key = clean.lower()
+            if (
+                clean
+                and not is_meaningless_tag(clean)
+                and not re.search(r"https?://|^www\.", clean, re.IGNORECASE)
+                and not re.search(r"\b\d+\s*/\s*\d+\b", clean)
+                and key not in stop_tags
+                and key not in seen
+                and len(clean) <= 20
+            ):
+                seen.add(key)
+                tags.append(clean)
+                if len(tags) >= limit:
+                    return tags
+
+    for concept, _point in _split_note_facts(text)[:limit]:
+        key = concept.lower()
+        if concept and not is_meaningless_tag(concept) and key not in stop_tags and key not in seen and len(concept) <= 20:
+            seen.add(key)
+            tags.append(concept)
+            if len(tags) >= limit:
+                break
+    return tags
 
 
 def generate_quiz_questions(note_text: str, variant_round: int = 1) -> dict[str, Any]:

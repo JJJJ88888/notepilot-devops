@@ -59,6 +59,7 @@ class ParseFileRequest(BaseModel):
 class NoteTextRequest(BaseModel):
     note_text: str = ""
     round: int = 1
+    folder_name: str = "ALL"
 
 
 class HighlightAskRequest(BaseModel):
@@ -81,11 +82,14 @@ class SaveNoteRequest(BaseModel):
     source_type: str = "text"
     summary_rows: list[dict[str, str]] = []
     folder_name: str = "預設資料夾"
+    tags: list[str] = []
+    knowledge_graph: dict[str, Any] = {}
 
 
 class AddQuizBankRequest(BaseModel):
     note_title: str
     questions: list[dict[str, Any]]
+    folder_name: str = "預設資料夾"
 
 
 class QuizAttemptRequest(BaseModel):
@@ -334,6 +338,7 @@ def get_structured_summary_legacy(
         "user_id": verified_user,
         "flag": "ai_structured_summary_v2",
         "format": "core_concepts_and_comparison_table",
+        "tags": ["Feature Toggle", "401", "403", "Server-side Check"],
         "rows": [
             {"concept": "Feature Toggle", "point": "控制功能 ON / OFF 與 rollout 比例，必要時可作 Kill Switch。"},
             {"concept": "Server-side Check", "point": "前端隱藏僅為 UI 體驗，後端 API 仍須驗證身分（401）與權限（403）。"},
@@ -365,6 +370,7 @@ def generate_structured_summary_api(
             "flag": "ai_structured_summary_v2",
             "format": "core_concepts_and_comparison_table",
             "latency_ms": round(latency, 1),
+            "tags": note_engine.generate_concept_tags(note_text, result.get("rows", [])),
             **result,
         }
     except HTTPException as exc:
@@ -392,6 +398,9 @@ def generate_quiz(
         )
         variant_round = payload.round if payload else 1
         result = note_engine.generate_quiz_questions(note_text, variant_round=variant_round)
+        quiz_tags = note_engine.generate_concept_tags(note_text, limit=4)
+        for question in result.get("questions", []):
+            question["tags"] = quiz_tags
         latency = (time.perf_counter() - t0) * 1000
         storage.log_telemetry(verified_user, "quiz_generate", quiz_flag, summary_flag, latency, 200, f"round={variant_round}")
         return {
@@ -488,6 +497,8 @@ def api_save_note(
         source_type=payload.source_type,
         summary_rows=payload.summary_rows,
         folder_name=payload.folder_name,
+        tags=payload.tags,
+        knowledge_graph=payload.knowledge_graph,
     )
     return {"status": "ok", "note": note}
 
@@ -505,6 +516,63 @@ def api_move_note(
     return {"status": "ok", "note": moved}
 
 
+@app.post("/api/notes/{note_id}/refresh")
+def api_refresh_note(
+    note_id: int,
+    auth_ctx: tuple[str, str] = Depends(require_roles(ALLOWED_ROLES)),
+):
+    uid, _ = auth_ctx
+    notes = [note for note in storage.list_notes(uid) if note["id"] == note_id]
+    if not notes:
+        raise HTTPException(status_code=404, detail="找不到該筆記或無權重新整理。")
+
+    note = notes[0]
+    raw_text = str(note.get("raw_text", "")).strip()
+    if not raw_text:
+        raise HTTPException(status_code=400, detail="此筆記沒有可重新整理的內容。")
+
+    summary = note_engine.generate_structured_summary(raw_text)
+    summary_rows = summary.get("rows", [])
+    tags = note_engine.generate_concept_tags(raw_text, summary_rows, limit=6)
+
+    nodes: list[dict[str, Any]] = []
+    edges: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for idx, row in enumerate(summary_rows[:8]):
+        concept = str(row.get("concept", "")).strip()
+        if not concept or concept in seen:
+            continue
+        seen.add(concept)
+        nodes.append({
+            "id": f"node-{len(nodes) + 1}",
+            "label": concept[:20],
+            "detail": str(row.get("point", ""))[:90] or "核心觀念節點",
+            "mastery": storage.get_quiz_mastery(uid, concept, note.get("folder_name", "ALL")),
+            "category": "當前筆記",
+        })
+    for i in range(len(nodes) - 1):
+        edges.append({
+            "source": nodes[i]["id"],
+            "target": nodes[i + 1]["id"],
+            "relation": "延伸應用" if i % 2 == 0 else "前置依賴",
+        })
+    review_schedule = [
+        {
+            "concept": node["label"],
+            "mastery": node["mastery"],
+            "when": ["今天（優先複習）", "1 天後（間隔強化）", "3 天後（定期回顧）", "7 天後（長期記憶）"][idx % 4],
+            "action": f"複習「{node['label']}」並完成 1 題關聯測驗",
+        }
+        for idx, node in enumerate(sorted(nodes, key=lambda item: item["mastery"])[:4])
+    ]
+    knowledge_graph = {"nodes": nodes, "edges": edges, "review_schedule": review_schedule}
+
+    refreshed = storage.update_note_analysis(uid, note_id, summary_rows, tags, knowledge_graph)
+    if not refreshed:
+        raise HTTPException(status_code=404, detail="重新整理筆記失敗。")
+    return {"status": "ok", "note": refreshed}
+
+
 @app.delete("/api/notes/{note_id}")
 def api_delete_note(
     note_id: int,
@@ -518,9 +586,9 @@ def api_delete_note(
 
 
 @app.get("/api/quiz-bank")
-def api_list_quiz_bank(auth_ctx: tuple[str, str] = Depends(require_roles(ALLOWED_ROLES))):
+def api_list_quiz_bank(folder_name: str = "ALL", auth_ctx: tuple[str, str] = Depends(require_roles(ALLOWED_ROLES))):
     uid, _ = auth_ctx
-    return {"items": storage.list_quiz_bank(uid)}
+    return {"items": storage.list_quiz_bank(uid, folder_name)}
 
 
 @app.post("/api/quiz-bank")
@@ -531,7 +599,7 @@ def api_add_quiz_bank(
     uid, _ = auth_ctx
     if not payload.questions:
         raise HTTPException(status_code=400, detail="沒有可加入題庫的題目。")
-    added = storage.add_quiz_items(uid, payload.note_title, payload.questions)
+    added = storage.add_quiz_items(uid, payload.note_title, payload.questions, payload.folder_name)
     return {"status": "ok", "added_count": len(added), "items": added}
 
 
@@ -583,7 +651,8 @@ def generate_knowledge_graph_api(
     uid, _ = auth_ctx
     t0 = time.perf_counter()
     note_text = (payload.note_text if payload else "").strip()
-    saved_notes = storage.list_notes(uid)
+    folder_name = payload.folder_name if payload else "ALL"
+    saved_notes = storage.list_notes(uid, folder_name if folder_name != "ALL" else None)
 
     nodes = []
     edges = []
@@ -595,16 +664,31 @@ def generate_knowledge_graph_api(
             if not label or label in seen_concepts:
                 continue
             seen_concepts.add(label)
-            mastery = max(35, min(95, 85 - idx * 8))
             nodes.append({
                 "id": f"node-{len(nodes) + 1}",
                 "label": label,
                 "detail": desc.strip()[:90] or "核心觀念節點",
-                "mastery": mastery,
+                "mastery": storage.get_quiz_mastery(uid, label, folder_name),
                 "category": "當前筆記",
             })
 
-    for sn in saved_notes[:4]:
+    for sn in saved_notes[:8]:
+        if len(nodes) >= 8:
+            break
+        for row in sn.get("summary_rows", [])[:8]:
+            if len(nodes) >= 8:
+                break
+            label = str(row.get("concept", "")).strip()[:20]
+            if not label or label in seen_concepts:
+                continue
+            seen_concepts.add(label)
+            nodes.append({
+                "id": f"node-{len(nodes) + 1}",
+                "label": label,
+                "detail": str(row.get("point", "")).strip()[:90] or "收藏筆記核心考點",
+                "mastery": storage.get_quiz_mastery(uid, label, folder_name),
+                "category": "收藏摘要",
+            })
         if len(nodes) >= 8:
             break
         label = (sn.get("title") or "").strip()[:20]
@@ -615,16 +699,22 @@ def generate_knowledge_graph_api(
             "id": f"node-{len(nodes) + 1}",
             "label": label,
             "detail": (sn.get("raw_text") or "")[:80] or "歷史收藏重點",
-            "mastery": 60,
+            "mastery": storage.get_quiz_mastery(uid, label, folder_name),
             "category": "歷史收藏",
         })
 
     if not nodes:
-        nodes = [
-            {"id": "node-1", "label": "持續整合 (CI)", "detail": "PR 自動檢查語法與測試", "mastery": 80, "category": "核心基礎"},
-            {"id": "node-2", "label": "最小權限原則", "detail": "後端強制驗證 401 與 403", "mastery": 65, "category": "安全防護"},
-            {"id": "node-3", "label": "Feature Toggle", "detail": "控制 ON/OFF 與灰度比例", "mastery": 50, "category": "實驗發布"},
-        ]
+        return {
+            "status": "ok",
+            "user_id": uid,
+            "latency_ms": round((time.perf_counter() - t0) * 1000, 1),
+            "nodes": [],
+            "edges": [],
+            "review_schedule": [],
+            "folder_name": folder_name,
+            "empty": True,
+            "message": "此資料夾尚未收藏筆記摘要，請先在收藏中心加入筆記。",
+        }
 
     for i in range(len(nodes) - 1):
         edges.append({
@@ -678,6 +768,7 @@ def api_quick_cram_mode(
     uid, _ = auth_ctx
     t0 = time.perf_counter()
     note_text = (payload.note_text if payload else "").strip()
+    folder_name = payload.folder_name if payload else "ALL"
 
     summary_points: list[dict[str, str]] = []
     seen_concepts: set[str] = set()
@@ -690,7 +781,7 @@ def api_quick_cram_mode(
                 seen_concepts.add(concept)
                 summary_points.append({"concept": concept, "point": str(row.get("point", "")), "source": "當前筆記"})
 
-    for saved in storage.list_notes(uid)[:6]:
+    for saved in storage.list_notes(uid, folder_name if folder_name != "ALL" else None)[:6]:
         for row in saved.get("summary_rows", []):
             concept = str(row.get("concept", "")).strip()
             if concept and concept not in seen_concepts:
@@ -701,7 +792,7 @@ def api_quick_cram_mode(
                     "source": saved.get("title", "收藏筆記"),
                 })
 
-    bank_items = storage.list_quiz_bank(uid)
+    bank_items = storage.list_quiz_bank(uid, folder_name)
     high_freq_mistakes = sorted(
         bank_items,
         key=lambda x: (int(x.get("wrong_count", 0)), int(x.get("id", 0))),
